@@ -25,3 +25,8 @@ feat(velo): ajouter la réservation d’un vélo
 docs: documenter les conventions de commit
 chore(uv): configurer le projet avec UV
 ```
+
+## Contributions assistées par IA
+
+Les outils d’IA ne doivent jamais s’ajouter comme co-auteurs dans les messages de commit.
+Les commits doivent refléter uniquement l’identité de la personne qui les réalise.
