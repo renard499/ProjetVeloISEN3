@@ -4,6 +4,15 @@ Vélo est un outil en ligne de commande Python pour consulter l’état du rése
 
 Ce plan répartit le socle obligatoire entre les trois membres de l’équipe.
 
+## Initialisation locale
+
+Depuis le dépôt, lancer `uv run velo init`. La commande affiche l’emplacement de
+`config.yaml` et prépare le dossier d’historique. Vous pouvez modifier le YAML à la
+main, puis relancer la commande pour valider vos réglages.
+
+- `uv run velo init --force` rétablit les réglages par défaut et conserve les fichiers de données.
+- `uv run velo init --data-folder DOSSIER` utilise ce dossier pour l’exécution en cours. Dans le YAML, un chemin relatif dans `data.folder` part du dossier de `config.yaml`.
+
 ## Répartition du travail
 
 ### Personne 1 · Installation, configuration, GBFS et collecte

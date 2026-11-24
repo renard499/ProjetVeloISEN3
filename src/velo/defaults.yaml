@@ -1,0 +1,14 @@
+network:
+  name: V’Lille
+  gbfs_url: https://media.ilevia.fr/opendata/gbfs.json
+refresh:
+  max_age_days: 7
+collect:
+  interval_seconds: 120
+alerts:
+  low_bikes: 2
+  low_docks: 2
+dashboard:
+  refresh_seconds: 60
+logging:
+  level: INFO
