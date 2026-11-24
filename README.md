@@ -1,5 +1,66 @@
 # ProjetVeloISEN3
 
+Vélo est un outil en ligne de commande Python pour consulter l’état du réseau V’Lille à partir de ses flux GBFS, suivre ses stations favorites et constituer un historique des disponibilités. Un **relevé** correspond à l’état de toutes les stations à un instant donné. Une **période** regroupe des relevés consécutifs sans interruption.
+
+Ce plan répartit le socle obligatoire entre les trois membres de l’équipe.
+
+## Répartition du travail
+
+### Personne 1 · Installation, configuration, GBFS et collecte
+
+- [ ] Préparer le paquet Python avec uv dans `src/velo/`, déclarer `velo` dans `[project.scripts]` et mettre en place le point d’entrée `argparse` auquel les autres commandes se raccordent.
+- [ ] Créer et valider `config.yaml` au démarrage des commandes. Couvrir le réseau et l’URL de découverte, le dossier de données et les réglages illustrés dans le sujet (cache de 7 jours, collecte toutes les 120 s, tableau de bord toutes les 60 s, seuils d’alerte de 2 vélos et 2 places, niveau `INFO`). Configurer `logging` vers la console et un fichier.
+- [ ] Isoler la découverte, le téléchargement et la validation GBFS dans un module. Exposer aux autres commandes des objets Python pour les stations, leur état et le relevé horodaté. Charger l’URL du flux de découverte depuis la configuration et en déduire celles des autres flux.
+- [ ] Implémenter `velo init [--force]`. Créer la configuration et le dossier de données, conserver une configuration existante sauf avec `--force`, puis télécharger `system_information`, `station_information` et `vehicle_types`. Si le réseau est indisponible, conserver l’initialisation locale et afficher un avertissement.
+- [ ] Implémenter `velo refresh`. Enregistrer les trois fichiers JSON dans le dossier du réseau et afficher la date de mise à jour et le nombre de stations. Fournir un contrôle de leur ancienneté pour `status`.
+- [ ] Implémenter `velo collect [--interval SECONDES] [--duration DURÉE | --until "AAAA-MM-JJ HH:MM" | --once]`. Respecter un intervalle minimal de 60 s. Sans mode d’arrêt, collecter jusqu’à Ctrl+C. Journaliser les erreurs réseau et réessayer. Afficher le nombre de relevés enregistrés, le début et la fin à l’arrêt, y compris après Ctrl+C.
+- [ ] Écrire les relevés dans les CSV journaliers en accord avec la personne 3. Ajouter les relevés successifs au fichier du jour, changer de fichier à minuit et ignorer un relevé dont le `last_updated` est identique à celui du précédent.
+- [ ] Tester les configurations invalides, la découverte GBFS avec des réponses simulées, `init --force`, la reprise après une erreur réseau, le passage de minuit et les doublons de relevés.
+
+### Personne 2 · Commandes temps réel et tableau de bord
+
+- [ ] Implémenter `velo status`. Télécharger `station_status` à chaque lancement et afficher le nom du réseau, la date du flux (`last_updated`), le nombre de stations en service, hors service, vides et pleines, les totaux de vélos et places libres et le taux de remplissage. Inviter à lancer `velo refresh` si les fichiers en cache sont trop anciens.
+- [ ] Implémenter `velo station list` et `velo station search <texte>`. Afficher les noms et identifiants des stations et chercher par expression régulière. Définir le traitement de la casse, des accents et des correspondances partielles, puis le documenter. Prévoir la consultation d’une station par identifiant. L’énoncé la mentionne dans le tableau récapitulatif et laisse sa syntaxe à préciser.
+- [ ] Implémenter `velo favorites`, `velo favorites add <id>` et `velo favorites remove <id>`. Afficher l’état actuel des favoris et les conserver dans un fichier dédié. Limiter la liste à 10 stations. Gérer l’identifiant inconnu, le doublon, la liste pleine et le retrait d’une station absente. Si la liste est vide, expliquer comment ajouter un favori.
+- [ ] Implémenter `velo alerts [--low-bikes N] [--low-docks N]`. Grouper les stations hors service, vides ou presque vides, pleines ou presque pleines. Appliquer les seuils inclusifs et exclure les stations hors service des deux autres catégories. Signaler l’absence d’alertes.
+- [ ] Implémenter `velo dashboard [--refresh SECONDES]` avec un minimum de 60 s. Afficher le réseau, l’horodatage des données, le compte à rebours, les statistiques globales, les variations de vélos et de places libres des favoris et les alertes. Réutiliser les fonctions de `status`, `favorites` et `alerts`. En cas d’erreur réseau, signaler le problème en conservant le dernier affichage. Fermer avec Ctrl+C.
+- [ ] Définir et justifier les états de station à partir de `is_installed`, `is_renting`, `is_returning` et des compteurs. Partager ces règles avec la personne 3 et tester les cas limites des seuils, la recherche, les favoris et le tableau de bord.
+
+### Personne 3 · Historique et analyse
+
+- [ ] Lire les CSV journaliers du réseau et reconstituer les relevés. Signaler et journaliser les lignes invalides. Définir avec la personne 1 un petit jeu de CSV commun pour les tests.
+- [ ] Implémenter `velo history [--from AAAA-MM-JJ] [--to AAAA-MM-JJ]`. Reconstituer les périodes selon l’écart entre relevés, y compris à travers minuit et lorsqu’un fichier contient plusieurs périodes. Les numéroter de la plus ancienne à la plus récente et afficher le début, la fin, la durée et le nombre de relevés. Inviter à lancer `velo collect` si l’historique est vide.
+- [ ] Implémenter `velo query --metric MÉTRIQUE [MÉTRIQUE ...]` avec les filtres `--date`, `--from` / `--to` (dates et heures), `--period N [N ...]` (numéros de `history`), `--days` (`weekdays`, `weekend` ou une liste de jours), `--hours` (par exemple `7-9`) et `--station <id>`. En l’absence de sélection par date ou période, interroger tout l’historique en appliquant les autres filtres demandés.
+- [ ] Calculer `avg_bikes` et `avg_docks` (moyennes des vélos disponibles et des places libres), `empty_rate` et `full_rate` (proportions des relevés où la station est vide ou pleine). Permettre plusieurs métriques dans une requête, le regroupement avec `--by station|hour|weekday|day` et la limitation du classement avec `--top N`.
+- [ ] Calculer sur les relevés disponibles et afficher leur nombre. Avertir si la sélection comporte des interruptions. Si elle est vide, afficher les périodes disponibles et renvoyer une erreur.
+- [ ] Définir et justifier le seuil de séparation des périodes. Documenter le traitement des bornes de dates et d’heures et l’ordre du classement avec plusieurs métriques. Tester les filtres, les regroupements, les métriques, les interruptions et les périodes qui traversent minuit.
+
+## Format des données et règles communes
+
+- Utiliser V’Lille par défaut. Stocker les trois fichiers JSON de métadonnées dans le dossier `vlille/` et les relevés dans `vlille/history/AAAA-MM-JJ.csv`, sous le dossier de données configuré.
+- Écrire une ligne par station et par relevé. Utiliser des dates ISO 8601 en heure locale avec décalage horaire et des booléens `true` ou `false`. Respecter strictement l’ordre des colonnes pour pouvoir relire les fichiers des autres groupes.
+
+  ```csv
+  timestamp,station_id,bikes,docks,is_installed,is_renting,is_returning,last_reported
+  2026-11-18T08:14:00+01:00,42,3,17,true,true,true,2026-11-18T08:13:41+01:00
+  ```
+
+- Prévoir une option de commande pour chaque réglage utilisé. Prendre en priorité la valeur passée en option, puis celle de `config.yaml`, puis la valeur par défaut définie dans le code.
+- Traiter les erreurs avec un message clair et un code de sortie non nul, sans trace d’exception. Un avertissement permet à la commande de poursuivre. Utiliser `logging` pour les messages de suivi et nommer le réglage concerné en cas de configuration invalide.
+- Assurer la compatibilité Windows et Linux avec `pathlib`, `encoding="utf-8"` et `newline=""` pour les CSV. Séparer les calculs de l’affichage, typer le code et écrire les docstrings. Écrire les tests avec `pytest` sur de petits jeux de données et simuler les appels à l’API.
+
+## Intégration et livrables
+
+1. **Avant de coder.** Se mettre d’accord sur les objets station, état et relevé, leurs horodatages et les fonctions que les commandes partageront. Valider avec les personnes 1 et 3 le lien entre `last_updated`, le `timestamp` CSV et le découpage par jour. Partager des exemples GBFS et CSV minimaux pour que chacun puisse avancer en parallèle.
+2. **Dès que la collecte fonctionne.** Lancer des collectes sur plusieurs créneaux. Tester `history` et `query` sur des données réelles et sur des données de test couvrant les interruptions et minuit. Vérifier que la définition des états est cohérente entre les commandes temps réel et les métriques.
+3. **Avant le rendu.** Vérifier sur Windows et Linux l’installation avec `uv tool install`, le premier lancement avec `velo init`, puis toutes les commandes, dont le tableau de bord. Faire passer `uv run pytest` et `uv run ruff check`.
+4. **Dépôt GitHub.** Fournir le code, les tests, `pyproject.toml`, `uv.lock` et le README. Laisser `.venv` et les collectes volumineuses hors du dépôt. Compléter le README avec l’installation de uv jusqu’au premier lancement, des exemples pour chaque commande et la justification des choix de classification, de recherche et de détection des périodes. Envoyer le lien du dépôt à l’enseignant et lui donner accès s’il est privé.
+5. **Vidéo de 8 à 10 minutes.** La personne 1 présente l’installation depuis le dépôt et la collecte. La personne 2 montre les commandes sur les données en direct, dont le tableau de bord. La personne 3 démontre l’historique et une requête sur des relevés préparés. Présenter aussi les éventuels bonus réalisés.
+
+### Bonus facultatifs
+
+Les bonus comptent une fois le socle terminé, à condition d’être testés et documentés dans le README. Le sujet propose la gestion de plusieurs réseaux, les graphiques (`query --plot`), l’export GeoJSON ou la carte HTML, la recherche des stations les plus proches d’une adresse, les requêtes et tableaux de bord multi-réseaux, un tableau de bord interactif, un stockage SQL, la prise en charge d’autres versions de GBFS, un service web et une interface graphique.
+
 ## Convention des messages de commit
 
 Les messages de commit doivent suivre le format suivant :
