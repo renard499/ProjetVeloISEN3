@@ -1,5 +1,6 @@
 """Tests de lecture, nettoyage et reconstitution des relevés CSV journaliers."""
 
+import csv
 import logging
 from datetime import datetime
 from pathlib import Path
@@ -181,3 +182,71 @@ def test_shared_dummy_fixtures() -> None:
     for releve in releves:
         assert len(releve) == 3
         assert set(releve.stations.keys()) == {"1", "2", "3"}
+
+
+@pytest.mark.parametrize(
+    ("invalid_row", "warning"),
+    [
+        (
+            b"2026-11-18T08:15:00,43,3,17,true,true,true,",
+            "horodatage ISO 8601 invalide",
+        ),
+        (
+            b"2026-11-18T08:15:00+01:00,43,3,17,true,true,true,2026-11-18",
+            "horodatage last_reported invalide",
+        ),
+        (
+            b"2026-11-18T08:15:00+01:00,invalid\xff,3,17,true,true,true,",
+            "encodage UTF-8 invalide",
+        ),
+        (b"x" * (csv.field_size_limit() + 1), "CSV invalide"),
+        (b'"invalid"extra,43,3,17,true,true,true,', "CSV invalide"),
+    ],
+)
+def test_invalid_line_keeps_other_valid_snapshots(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, invalid_row: bytes, warning: str
+) -> None:
+    path = tmp_path / "2026-11-18.csv"
+    header, first, _, second, *_ = SAMPLE_VALID_CSV.encode().splitlines()
+    path.write_bytes(b"\n".join((header, first, invalid_row, second)) + b"\n")
+
+    snapshots = read_history_file(path)
+
+    assert [set(snapshot.stations) for snapshot in snapshots] == [{"42"}, {"42"}]
+    assert f"ligne 3 : {warning}" in caplog.text
+
+
+def test_partial_service_is_not_an_empty_or_full_station(tmp_path: Path) -> None:
+    path = tmp_path / "2026-11-18.csv"
+    path.write_text(
+        f"{','.join(CSV_COLUMNS)}\n2026-11-18T08:14:00+01:00,42,0,0,true,true,false,\n",
+        encoding="utf-8",
+    )
+
+    station = read_history_file(path)[0]["42"]
+
+    assert not station.is_in_service
+    assert not station.is_empty
+    assert not station.is_full
+
+
+def test_read_history_groups_same_instant_across_files(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    header = ",".join(CSV_COLUMNS)
+    (tmp_path / "2026-11-18.csv").write_text(
+        f"{header}\n2026-11-18T23:58:00+01:00,42,3,17,true,true,true,\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "2026-11-19.csv").write_text(
+        f"{header}\n"
+        "2026-11-19T00:58:00+02:00,42,5,15,true,true,true,\n"
+        "2026-11-19T00:58:00+02:00,43,4,16,true,true,true,\n",
+        encoding="utf-8",
+    )
+
+    (snapshot,) = read_history(tmp_path)
+
+    assert set(snapshot.stations) == {"42", "43"}
+    assert snapshot["42"].bikes == 3
+    assert "station '42' en doublon" in caplog.text
