@@ -5,12 +5,13 @@ import logging
 import re
 import sys
 from collections.abc import Sequence
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from velo.collect import PARIS, run_collection
 from velo.config import LOG_LEVELS, Config, ConfigError, config_path, load_config
 from velo.gbfs import GBFSError, refresh_metadata
+from velo.history import detect_periods, get_history_folder, read_history
 from velo.initialize import initialize
 from velo.journal import command_log
 
@@ -89,6 +90,55 @@ def _collect(args: argparse.Namespace) -> int:
         logger.debug("%s", summary)
     print(summary)
     return result
+
+
+def _format_duration(delta: timedelta) -> str:
+    total_seconds = int(delta.total_seconds())
+    hours, remainder = divmod(total_seconds, 3600)
+    minutes, seconds = divmod(remainder, 60)
+    if hours:
+        return f"{hours}h {minutes:02d}m"
+    if minutes:
+        return f"{minutes}m"
+    return f"{seconds}s"
+
+
+def _history(args: argparse.Namespace) -> int:
+    if args.date_from and args.date_to and args.date_from > args.date_to:
+        raise ConfigError("--from doit être antérieure ou égale à --to.")
+    config = _network_config(args)
+    with command_log(config.data_folder, args.log_level or config.log_level):
+        releves = read_history(get_history_folder(config.data_folder))
+    periods = detect_periods(releves)
+    if not periods:
+        print("Historique vide. Lancez `velo collect` pour enregistrer des relevés.")
+        return 0
+    filtered = [
+        period
+        for period in periods
+        if (args.date_from is None or period.end.date() >= args.date_from)
+        and (args.date_to is None or period.start.date() <= args.date_to)
+    ]
+    if not filtered:
+        print("Aucune période pour les dates demandées.")
+        return 0
+    for period in filtered:
+        plural = "s" if period.count > 1 else ""
+        print(
+            f"Période {period.number} : {period.start:%d/%m/%Y %H:%M:%S} -> "
+            f"{period.end:%d/%m/%Y %H:%M:%S} | durée : {_format_duration(period.duration)} | "
+            f"{period.count} relevé{plural}"
+        )
+    return 0
+
+
+def _iso_date(value: str) -> date:
+    try:
+        return date.fromisoformat(value)
+    except ValueError:
+        raise argparse.ArgumentTypeError(
+            "date valide attendue au format AAAA-MM-JJ."
+        ) from None
 
 
 def _duration(value: str) -> int:
@@ -188,7 +238,32 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     collect_parser.set_defaults(handler=_collect)
 
-    for command_parser in (init_parser, refresh_parser, collect_parser):
+    history_help = "Afficher les périodes de collecte."
+    history_parser = subparsers.add_parser(
+        "history", help=history_help, description=history_help
+    )
+    history_parser.add_argument(
+        "--from",
+        dest="date_from",
+        type=_iso_date,
+        metavar="AAAA-MM-JJ",
+        help="Afficher les périodes à partir de cette date.",
+    )
+    history_parser.add_argument(
+        "--to",
+        dest="date_to",
+        type=_iso_date,
+        metavar="AAAA-MM-JJ",
+        help="Afficher les périodes jusqu'à cette date.",
+    )
+    history_parser.set_defaults(handler=_history)
+
+    for command_parser in (
+        init_parser,
+        refresh_parser,
+        collect_parser,
+        history_parser,
+    ):
         _add_network_options(command_parser)
 
     commands = {
@@ -197,7 +272,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         "favorites": "Consulter et gérer les stations favorites.",
         "alerts": "Lister les alertes du réseau.",
         "dashboard": "Afficher le tableau de bord en temps réel.",
-        "history": "Afficher les périodes de collecte.",
         "query": "Analyser les relevés enregistrés.",
     }
     for name, description in commands.items():

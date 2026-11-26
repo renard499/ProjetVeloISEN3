@@ -2,13 +2,16 @@
 
 import csv
 import logging
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
 
+from velo.cli import main
 from velo.history import (
     CSV_COLUMNS,
+    Releve,
+    detect_periods,
     get_history_folder,
     read_history,
     read_history_file,
@@ -87,12 +90,10 @@ invalid_date,43,0,20,true,true,true,2026-11-18T08:13:50+01:00
 
     assert len(releves) == 1
     releve = releves[0]
-    # Seules les stations 42 et 53 sont valides
     assert set(releve.stations.keys()) == {"42", "53"}
     assert releve["42"].bikes == 3
     assert releve["53"].bikes == 6
 
-    # Vérifier que les alertes ont bien été consignées par logging
     assert any("horodatage ISO 8601 invalide" in r.message for r in caplog.records)
     assert any("identifiant de station manquant" in r.message for r in caplog.records)
     assert any("nombre de vélos invalide" in r.message for r in caplog.records)
@@ -250,3 +251,69 @@ def test_read_history_groups_same_instant_across_files(
     assert set(snapshot.stations) == {"42", "43"}
     assert snapshot["42"].bikes == 3
     assert "station '42' en doublon" in caplog.text
+
+
+def test_detect_periods_across_midnight_and_multiple_in_one_day() -> None:
+    assert detect_periods([]) == []
+    timestamps = [
+        "2026-11-18T08:00:00+01:00",
+        "2026-11-18T08:02:00+01:00",
+        "2026-11-18T23:58:00+01:00",
+        "2026-11-19T00:02:00+01:00",
+    ]
+    releves = [Releve(datetime.fromisoformat(ts), {}) for ts in timestamps]
+
+    periods = detect_periods(releves)
+
+    assert len(periods) == 2
+    assert periods[0].number == 1
+    assert periods[0].count == 2
+    assert periods[0].duration == timedelta(minutes=2)
+    assert periods[1].number == 2
+    assert periods[1].count == 2
+    assert periods[1].duration == timedelta(minutes=4)
+
+
+def test_cli_history_empty_and_filtering(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    config = tmp_path / "config" / "config.yaml"
+    data = tmp_path / "data"
+    monkeypatch.setattr("velo.config.user_config_path", lambda *a, **k: config.parent)
+    monkeypatch.setattr("velo.config.user_data_path", lambda *a, **k: data)
+    monkeypatch.setattr("velo.gbfs.urlopen", lambda *a, **k: (_ for _ in ()).throw(OSError()))
+
+    assert main(["init"]) == 0
+    capsys.readouterr()
+
+    assert main(["history"]) == 0
+    assert "velo collect" in capsys.readouterr().out
+
+    hist_dir = get_history_folder(data)
+    header = ",".join(CSV_COLUMNS)
+    (hist_dir / "2026-11-18.csv").write_text(
+        f"{header}\n"
+        "2026-11-18T08:00:00+01:00,1,5,15,true,true,true,\n"
+        "2026-11-18T08:05:00+01:00,1,6,14,true,true,true,\n"
+        "2026-11-18T23:58:00+01:00,1,7,13,true,true,true,\n",
+        encoding="utf-8",
+    )
+    (hist_dir / "2026-11-19.csv").write_text(
+        f"{header}\n2026-11-19T00:02:00+01:00,1,8,12,true,true,true,\n",
+        encoding="utf-8",
+    )
+
+    assert main(["history"]) == 0
+    out = capsys.readouterr().out
+    assert "Période 1 : 18/11/2026 08:00:00 -> 18/11/2026 08:05:00 | durée : 5m | 2 relevés" in out
+    assert "Période 2 : 18/11/2026 23:58:00 -> 19/11/2026 00:02:00 | durée : 4m | 2 relevés" in out
+
+    assert main(["history", "--from", "2026-11-19"]) == 0
+    filtered_out = capsys.readouterr().out
+    assert "Période 1" not in filtered_out
+    assert "Période 2" in filtered_out
+
+    assert main(["history", "--from", "2026-11-19", "--to", "2026-11-18"]) == 1
+    assert "--from" in capsys.readouterr().err

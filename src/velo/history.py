@@ -5,11 +5,12 @@ import logging
 import re
 from collections import defaultdict
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timedelta
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
 INVALID_UTF8 = re.compile("[\udc80-\udcff]")
+DEFAULT_PERIOD_GAP = timedelta(minutes=10)
 
 CSV_COLUMNS: tuple[str, ...] = (
     "timestamp",
@@ -77,6 +78,34 @@ class Releve:
     def total_docks(self) -> int:
         """Additionner les places disponibles du relevé."""
         return sum(s.docks for s in self.stations.values())
+
+
+@dataclass(frozen=True)
+class Period:
+    """Suite continue de relevés sans interruption."""
+
+    number: int
+    releves: tuple[Releve, ...]
+
+    @property
+    def start(self) -> datetime:
+        """Horodatage du premier relevé."""
+        return self.releves[0].timestamp
+
+    @property
+    def end(self) -> datetime:
+        """Horodatage du dernier relevé."""
+        return self.releves[-1].timestamp
+
+    @property
+    def duration(self) -> timedelta:
+        """Durée totale de la période."""
+        return self.end - self.start
+
+    @property
+    def count(self) -> int:
+        """Nombre de relevés dans la période."""
+        return len(self.releves)
 
 
 def get_history_folder(data_folder: Path, network: str = "vlille") -> Path:
@@ -185,7 +214,6 @@ def read_history_file(path: Path) -> list[Releve]:
         return []
 
     try:
-        # Repérer les octets invalides sans perdre les lignes voisines lors du décodage.
         with path.open(encoding="utf-8", errors="surrogateescape", newline="") as f:
             reader = csv.reader(f, strict=True)
             header = next(reader, None)
@@ -239,6 +267,8 @@ def read_history_file(path: Path) -> list[Releve]:
 
 def read_history(history_dir: Path) -> list[Releve]:
     """Lire les CSV journaliers et retourner un seul relevé par instant."""
+    if not history_dir.is_dir():
+        return []
     by_timestamp: dict[datetime, Releve] = {}
     for csv_file in sorted(history_dir.glob("*.csv")):
         for releve in read_history_file(csv_file):
@@ -257,3 +287,24 @@ def read_history(history_dir: Path) -> list[Releve]:
                 else:
                     existing.stations[station_id] = record
     return sorted(by_timestamp.values(), key=lambda r: r.timestamp)
+
+
+def detect_periods(
+    releves: list[Releve], max_gap: timedelta = DEFAULT_PERIOD_GAP
+) -> list[Period]:
+    """Regrouper les relevés en périodes numérotées selon l’écart maximal."""
+    if not releves:
+        return []
+
+    ordered = sorted(releves, key=lambda r: r.timestamp)
+    groups: list[list[Releve]] = [[ordered[0]]]
+    for releve in ordered[1:]:
+        if releve.timestamp - groups[-1][-1].timestamp > max_gap:
+            groups.append([releve])
+        else:
+            groups[-1].append(releve)
+
+    return [
+        Period(number=idx, releves=tuple(group))
+        for idx, group in enumerate(groups, start=1)
+    ]
