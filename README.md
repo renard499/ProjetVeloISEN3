@@ -37,7 +37,7 @@ main, puis relancer la commande pour valider vos réglages.
 
 ### Personne 3 · Historique et analyse
 
-- [ ] Lire les CSV journaliers du réseau et reconstituer les relevés. Signaler et journaliser les lignes invalides. Définir avec la personne 1 un petit jeu de CSV commun pour les tests.
+- [x] Lire les CSV journaliers du réseau et reconstituer les relevés. Signaler et journaliser les lignes invalides. Définir avec la personne 1 un petit jeu de CSV commun pour les tests.
 - [ ] Implémenter `velo history [--from AAAA-MM-JJ] [--to AAAA-MM-JJ]`. Reconstituer les périodes selon l’écart entre relevés, y compris à travers minuit et lorsqu’un fichier contient plusieurs périodes. Les numéroter de la plus ancienne à la plus récente et afficher le début, la fin, la durée et le nombre de relevés. Inviter à lancer `velo collect` si l’historique est vide.
 - [ ] Implémenter `velo query --metric MÉTRIQUE [MÉTRIQUE ...]` avec les filtres `--date`, `--from` / `--to` (dates et heures), `--period N [N ...]` (numéros de `history`), `--days` (`weekdays`, `weekend` ou une liste de jours), `--hours` (par exemple `7-9`) et `--station <id>`. En l’absence de sélection par date ou période, interroger tout l’historique en appliquant les autres filtres demandés.
 - [ ] Calculer `avg_bikes` et `avg_docks` (moyennes des vélos disponibles et des places libres), `empty_rate` et `full_rate` (proportions des relevés où la station est vide ou pleine). Permettre plusieurs métriques dans une requête, le regroupement avec `--by station|hour|weekday|day` et la limitation du classement avec `--top N`.
