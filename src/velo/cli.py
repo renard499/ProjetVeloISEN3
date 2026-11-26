@@ -1,15 +1,20 @@
 """Point d’entrée de la commande velo."""
 
 import argparse
+import logging
+import re
 import sys
 from collections.abc import Sequence
 from datetime import datetime
 from pathlib import Path
 
-from velo.collect import save_snapshot
-from velo.config import Config, ConfigError, config_path, load_config
-from velo.gbfs import GBFSError, fetch_station_status, refresh_metadata
+from velo.collect import PARIS, run_collection
+from velo.config import LOG_LEVELS, Config, ConfigError, config_path, load_config
+from velo.gbfs import GBFSError, refresh_metadata
 from velo.initialize import initialize
+from velo.journal import command_log
+
+logger = logging.getLogger(__name__)
 
 
 def _init(args: argparse.Namespace) -> int:
@@ -27,12 +32,14 @@ def _init(args: argparse.Namespace) -> int:
     message = "Configuration écrite" if written else "Configuration conservée"
     print(f"{message} : {path}")
     print(f"Dossier de données prêt : {config.data_folder}")
-    try:
-        _, station_count = refresh_metadata(config.gbfs_url, config.network_folder)
-    except (GBFSError, OSError) as error:
-        print(f"Avertissement : {error} Relancez velo refresh.", file=sys.stderr)
-    else:
-        print(f"Connexion à {config.network_name} : OK ({station_count} stations)")
+    with command_log(config.data_folder, args.log_level or config.log_level):
+        logger.debug("Configuration utilisée : %s", path)
+        try:
+            _, station_count = refresh_metadata(config.gbfs_url, config.network_folder)
+        except (GBFSError, OSError) as error:
+            logger.warning("Avertissement : %s Relancez velo refresh.", error)
+        else:
+            print(f"Connexion à {config.network_name} : OK ({station_count} stations)")
     return 0
 
 
@@ -44,7 +51,15 @@ def _network_config(args: argparse.Namespace) -> Config:
 
 def _refresh(args: argparse.Namespace) -> int:
     config = _network_config(args)
-    updated_at, station_count = refresh_metadata(config.gbfs_url, config.network_folder)
+    with command_log(config.data_folder, args.log_level or config.log_level):
+        logger.debug("Mise à jour de %s.", config.network_name)
+        try:
+            updated_at, station_count = refresh_metadata(
+                config.gbfs_url, config.network_folder
+            )
+        except (GBFSError, OSError) as error:
+            logger.error("Erreur : %s", error)
+            return 1
     print(
         f"{config.network_name} : {station_count} stations mises à jour le {updated_at:%d/%m/%Y à %H:%M}."
     )
@@ -53,18 +68,56 @@ def _refresh(args: argparse.Namespace) -> int:
 
 def _collect(args: argparse.Namespace) -> int:
     config = _network_config(args)
-    start = datetime.now().astimezone()
-    feed = fetch_station_status(config.gbfs_url)
-    path, saved = save_snapshot(config.network_folder / "history", feed)
-    end = datetime.now().astimezone()
-    if saved:
-        print(f"Relevé de {len(feed.stations)} stations enregistré dans {path}.")
-    else:
-        print(f"Relevé déjà enregistré dans {path}.")
-    print(
-        f"Bilan : {int(saved)} relevé enregistré. Début {start:%H:%M:%S}, fin {end:%H:%M:%S}."
+    interval = config.interval_seconds if args.interval is None else args.interval
+    if interval < 60:
+        raise ConfigError("--interval doit être supérieur ou égal à 60 secondes.")
+    start = datetime.now(PARIS)
+    with command_log(config.data_folder, args.log_level or config.log_level):
+        total, result = run_collection(
+            config,
+            interval=interval,
+            duration=args.duration,
+            until=args.until,
+            once=args.once,
+        )
+        end = datetime.now(PARIS)
+        plural = "s" if total != 1 else ""
+        summary = (
+            f"Bilan : {total} relevé{plural} enregistré{plural}. "
+            f"Début {start:%d/%m/%Y %H:%M:%S}, fin {end:%d/%m/%Y %H:%M:%S}."
+        )
+        logger.debug("%s", summary)
+    print(summary)
+    return result
+
+
+def _duration(value: str) -> int:
+    error = argparse.ArgumentTypeError(
+        "durée positive attendue, par exemple 30m ou 2h."
     )
-    return 0
+    match = re.fullmatch(r"([0-9]+)([smh])", value)
+    if match is None:
+        raise error
+    try:
+        seconds = int(match[1]) * {"s": 1, "m": 60, "h": 3600}[match[2]]
+        float(seconds)
+    except ValueError, OverflowError:
+        raise error from None
+    if seconds <= 0:
+        raise error
+    return seconds
+
+
+def _until(value: str) -> datetime:
+    try:
+        local = datetime.strptime(value, "%Y-%m-%d %H:%M").replace(tzinfo=PARIS)
+        if datetime.fromtimestamp(local.timestamp(), PARIS) == local:
+            return local
+    except ValueError, OverflowError, OSError:
+        pass
+    raise argparse.ArgumentTypeError(
+        'date valide attendue en heure de Paris, format "AAAA-MM-JJ HH:MM".'
+    )
 
 
 def _add_network_options(parser: argparse.ArgumentParser) -> None:
@@ -78,6 +131,12 @@ def _add_network_options(parser: argparse.ArgumentParser) -> None:
         "--gbfs-url",
         metavar="URL",
         help="Utiliser cette URL de découverte GBFS pour cette exécution.",
+    )
+    parser.add_argument(
+        "--log-level",
+        type=str.upper,
+        choices=LOG_LEVELS,
+        help="Utiliser ce niveau de journalisation pour cette exécution.",
     )
 
 
@@ -101,12 +160,31 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     refresh_parser.set_defaults(handler=_refresh)
 
-    collect_help = "Enregistrer un relevé du réseau."
+    collect_help = "Enregistrer les relevés du réseau."
     collect_parser = subparsers.add_parser(
         "collect", help=collect_help, description=collect_help
     )
     collect_parser.add_argument(
-        "--once", action="store_true", required=True, help="Effectuer un seul relevé."
+        "--interval",
+        type=int,
+        metavar="SECONDES",
+        help="Intervalle entre relevés (60 s minimum).",
+    )
+    stop_options = collect_parser.add_mutually_exclusive_group()
+    stop_options.add_argument(
+        "--once", action="store_true", help="Effectuer un seul relevé."
+    )
+    stop_options.add_argument(
+        "--duration",
+        type=_duration,
+        metavar="DURÉE",
+        help="Arrêter après une durée (ex. 30m).",
+    )
+    stop_options.add_argument(
+        "--until",
+        type=_until,
+        metavar='"AAAA-MM-JJ HH:MM"',
+        help="Arrêter à cette heure à Paris.",
     )
     collect_parser.set_defaults(handler=_collect)
 

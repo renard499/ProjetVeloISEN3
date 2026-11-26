@@ -1,15 +1,18 @@
-"""Écriture des relevés GBFS dans l’historique CSV."""
+"""Collecte des relevés GBFS dans l’historique CSV."""
 
 import csv
+import logging
 from datetime import datetime
 from pathlib import Path
 from shutil import copyfile
 from tempfile import TemporaryDirectory
+from time import monotonic, sleep, time
 from zoneinfo import ZoneInfo
 
 from filelock import FileLock
 
-from velo.gbfs import GBFSError
+from velo.config import Config, ConfigError
+from velo.gbfs import GBFSError, fetch_station_status
 from velo.station_status import StationStatusFeed
 
 CSV_FIELDS = (
@@ -22,11 +25,72 @@ CSV_FIELDS = (
     "is_returning",
     "last_reported",
 )
+PARIS = ZoneInfo("Europe/Paris")
+logger = logging.getLogger(__name__)
+
+
+def run_collection(
+    config: Config,
+    *,
+    interval: int,
+    duration: int | None,
+    until: datetime | None,
+    once: bool,
+) -> tuple[int, int]:
+    """Collecter selon les options et retourner le nombre de relevés et le code de sortie."""
+    started = monotonic()
+    deadline = float("inf")
+    if duration is not None:
+        deadline = started + duration
+    if until is not None:
+        remaining = until.timestamp() - time()
+        if remaining <= 0:
+            raise ConfigError("--until doit indiquer une date et une heure futures.")
+        deadline = started + remaining
+
+    history = config.network_folder / "history"
+    next_read = started
+    total = 0
+    try:
+        while (now := monotonic()) < deadline:
+            if now < next_read:
+                sleep(min(next_read - now, deadline - now, 3600))
+                continue
+            next_read = now + interval
+            try:
+                feed = fetch_station_status(config.gbfs_url)
+                path, saved = save_snapshot(history, feed)
+            except GBFSError as error:
+                if once:
+                    logger.error("Erreur : %s", error)
+                    return total, 1
+                logger.warning(
+                    "Avertissement : %s Nouvel essai au prochain intervalle.", error
+                )
+            else:
+                if saved:
+                    total += 1
+                    logger.info(
+                        "Relevé de %d stations enregistré dans %s.",
+                        len(feed.stations),
+                        path,
+                    )
+                else:
+                    logger.info("Relevé déjà enregistré dans %s.", path)
+                if once:
+                    break
+    except KeyboardInterrupt:
+        logger.warning("Collecte interrompue.")
+        return total, 130
+    except (OSError, OverflowError, UnicodeError) as error:
+        logger.error("Erreur pendant la collecte : %s", error)
+        return total, 1
+    return total, 0
 
 
 def _local_datetime(timestamp: int) -> datetime:
     try:
-        return datetime.fromtimestamp(timestamp, tz=ZoneInfo("Europe/Paris"))
+        return datetime.fromtimestamp(timestamp, tz=PARIS)
     except (OSError, OverflowError, ValueError) as error:
         raise GBFSError(f"Horodatage GBFS invalide ({timestamp}).") from error
 
