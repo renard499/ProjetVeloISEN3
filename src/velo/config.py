@@ -11,6 +11,8 @@ from platformdirs import user_config_path, user_data_path
 
 type Settings = dict[str, dict[str, object]]
 
+LOG_LEVELS = ("NOTSET", "DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL")
+
 
 class ConfigError(ValueError):
     """Réglage ou fichier de configuration invalide."""
@@ -128,7 +130,7 @@ def validate_config(settings: Settings, *, relative_to: Path) -> Config:
             f"data.folder contient un chemin utilisateur inconnu ({data_folder})."
         ) from error
     level = _text(settings["logging"]["level"], "logging.level").upper()
-    if level not in {"NOTSET", "DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"}:
+    if level not in LOG_LEVELS:
         raise ConfigError("logging.level doit être un niveau de journalisation Python.")
     return Config(
         network_name=_text(settings["network"]["name"], "network.name"),
