@@ -4,14 +4,18 @@ Vélo est un outil en ligne de commande Python pour consulter l’état du rése
 
 Ce plan répartit le socle obligatoire entre les trois membres de l’équipe.
 
-## Initialisation locale
+## Initialisation et premiers relevés
 
 Depuis le dépôt, lancer `uv run velo init`. La commande affiche l’emplacement de
-`config.yaml` et prépare le dossier d’historique. Vous pouvez modifier le YAML à la
-main, puis relancer la commande pour valider vos réglages.
+`config.yaml`, prépare le dossier d’historique et télécharge les métadonnées de
+V’Lille. Si le téléchargement échoue, les fichiers locaux restent disponibles et
+la commande affiche un avertissement. Vous pouvez modifier le YAML à la main,
+puis relancer la commande pour valider vos réglages.
 
 - `uv run velo init --force` rétablit les réglages par défaut et conserve les fichiers de données.
-- `uv run velo init --data-folder DOSSIER` utilise ce dossier pour l’exécution en cours. Dans le YAML, un chemin relatif dans `data.folder` part du dossier de `config.yaml`.
+- `uv run velo refresh` télécharge de nouveau les trois fichiers JSON et affiche le nombre de stations et la date de mise à jour.
+- `uv run velo collect --once` enregistre l’état courant dans le CSV du jour. Le nom du fichier et `timestamp` suivent le `last_updated` du flux en heure de Paris. Un relevé déjà enregistré est ignoré et un `last_reported` absent reste vide.
+- Les trois commandes acceptent `--data-folder DOSSIER` et `--gbfs-url URL` pour une seule exécution. Dans le YAML, un chemin relatif dans `data.folder` part du dossier de `config.yaml`.
 
 ## Répartition du travail
 

@@ -1,6 +1,6 @@
 """Chargement, validation et écriture de la configuration YAML."""
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from importlib.resources import files
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -29,6 +29,25 @@ class Config:
     low_docks: int
     refresh_seconds: int
     log_level: str
+
+    @property
+    def network_folder(self) -> Path:
+        """Retourner le dossier du réseau V’Lille."""
+        return self.data_folder / "vlille"
+
+    def with_overrides(
+        self, *, data_folder: Path | None, gbfs_url: str | None
+    ) -> Config:
+        """Appliquer les options de l’exécution sans modifier le YAML."""
+        return replace(
+            self,
+            data_folder=(
+                data_folder.expanduser().absolute()
+                if data_folder is not None
+                else self.data_folder
+            ),
+            gbfs_url=_gbfs_url(gbfs_url) if gbfs_url is not None else self.gbfs_url,
+        )
 
 
 def config_path() -> Path:
