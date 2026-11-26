@@ -7,6 +7,14 @@ from velo.cli import main
 from velo.config import load_config
 
 
+@pytest.fixture(autouse=True)
+def offline(monkeypatch: pytest.MonkeyPatch) -> None:
+    def offline_urlopen(*args: object, **kwargs: object) -> None:
+        raise OSError("Réseau indisponible")
+
+    monkeypatch.setattr("velo.gbfs.urlopen", offline_urlopen)
+
+
 @pytest.fixture
 def user_paths(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path]:
     config = tmp_path / "config" / "config.yaml"
@@ -18,7 +26,9 @@ def user_paths(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, P
     return config, data
 
 
-def test_init_creates_default_config_and_history(user_paths: tuple[Path, Path]) -> None:
+def test_init_creates_default_config_and_history(
+    user_paths: tuple[Path, Path], capsys: pytest.CaptureFixture[str]
+) -> None:
     path, data = user_paths
 
     assert main(["init"]) == 0
@@ -33,6 +43,7 @@ def test_init_creates_default_config_and_history(user_paths: tuple[Path, Path]) 
     assert config.refresh_seconds == 60
     assert config.log_level == "INFO"
     assert (data / "vlille" / "history").is_dir()
+    assert "Avertissement" in capsys.readouterr().err
 
 
 def test_init_keeps_user_settings_and_force_preserves_collected_data(
