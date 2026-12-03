@@ -17,6 +17,7 @@ puis relancer la commande pour valider vos réglages.
 - `uv run velo collect --once` enregistre l’état courant dans le CSV du jour. Le nom du fichier et `timestamp` suivent le `last_updated` du flux en heure de Paris. Un relevé déjà enregistré est ignoré et un `last_reported` absent reste vide.
 - `uv run velo collect` relève le réseau immédiatement, puis à l’intervalle défini dans `collect.interval_seconds`, jusqu’à Ctrl+C. `--interval 60` remplace cet intervalle pour une exécution. Le minimum est de 60 secondes.
 - `uv run velo collect --duration 30m` arrête la collecte après 30 minutes. Les unités possibles sont `s`, `m` et `h`. `uv run velo collect --until "2026-12-01 18:00"` l’arrête à l’heure indiquée à Paris. Une requête en cours peut finir avant l’affichage du bilan. En cas de panne réseau, le mode périodique reprend au prochain intervalle.
+- Si aucun relevé valide n’a été reçu avant l’arrêt programmé, `collect` renvoie le code de sortie `1`. Un relevé valide déjà enregistré compte comme une collecte réussie sans ajouter de ligne au CSV.
 - Les trois commandes acceptent `--data-folder DOSSIER`, `--gbfs-url URL` et `--log-level NIVEAU` pour une seule exécution. Le journal `velo.log` est écrit dans le dossier de données utilisé. Les erreurs et avertissements restent visibles au terminal. Dans le YAML, un chemin relatif dans `data.folder` part du dossier de `config.yaml`.
 
 ## Répartition du travail
