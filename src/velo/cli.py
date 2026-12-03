@@ -4,6 +4,7 @@ import argparse
 import logging
 import re
 import sys
+import unicodedata
 from collections.abc import Sequence
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -162,6 +163,47 @@ def _station_list(args: argparse.Namespace) -> int:
         print(f"{station.station_id} {station.name}")
     if not stations:
         print("Aucune station trouvée.")
+    return 0
+
+
+def _normalize_station_search(value: str) -> str:
+    """Normaliser la casse et les accents pour chercher dans les noms."""
+    decomposed = unicodedata.normalize("NFD", value.casefold())
+    return "".join(
+        character
+        for character in decomposed
+        if unicodedata.category(character) != "Mn"
+    )
+
+
+def _station_search(args: argparse.Namespace) -> int:
+    """Chercher les stations dont le nom correspond à une expression régulière."""
+    pattern = _normalize_station_search(args.text)
+    try:
+        expression = re.compile(pattern)
+    except re.error as error:
+        raise ConfigError(f"Expression régulière invalide : {error}") from error
+
+    config = _network_config(args)
+    with command_log(config.data_folder, args.log_level or config.log_level):
+        try:
+            stations = fetch_station_information(config.gbfs_url)
+        except GBFSError as error:
+            logger.error("Erreur : %s", error)
+            return 1
+
+    matches = [
+        station
+        for station in stations
+        if expression.search(_normalize_station_search(station.name))
+    ]
+    print("ID Station")
+    for station in sorted(
+        matches, key=lambda item: (item.name.casefold(), item.station_id)
+    ):
+        print(f"{station.station_id} {station.name}")
+    if not matches:
+        print(f"Aucune station ne correspond à {args.text!r}.")
     return 0
 
 
@@ -515,6 +557,17 @@ def main(argv: Sequence[str] | None = None) -> int:
         "list", help=station_list_help, description=station_list_help
     )
     station_list_parser.set_defaults(handler=_station_list)
+    station_search_help = "Chercher des stations par nom ou expression régulière."
+    station_search_parser = station_subparsers.add_parser(
+        "search", help=station_search_help, description=station_search_help
+    )
+    station_search_parser.add_argument(
+        "text",
+        type=_non_empty_text,
+        metavar="TEXTE",
+        help="Texte ou expression régulière (recherche partielle insensible à la casse/aux accents).",
+    )
+    station_search_parser.set_defaults(handler=_station_search)
 
     for command_parser in (
         init_parser,
@@ -524,6 +577,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         query_parser,
         status_parser,
         station_list_parser,
+        station_search_parser,
     ):
         _add_network_options(command_parser)
 
