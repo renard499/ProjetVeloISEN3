@@ -51,6 +51,7 @@ def run_collection(
     history = config.network_folder / "history"
     next_read = started
     total = 0
+    valid_snapshot = False
     try:
         while (now := monotonic()) < deadline:
             if now < next_read:
@@ -68,6 +69,7 @@ def run_collection(
                     "Avertissement : %s Nouvel essai au prochain intervalle.", error
                 )
             else:
+                valid_snapshot = True
                 if saved:
                     total += 1
                     logger.info(
@@ -84,6 +86,9 @@ def run_collection(
         return total, 130
     except (OSError, OverflowError, UnicodeError) as error:
         logger.error("Erreur pendant la collecte : %s", error)
+        return total, 1
+    if not valid_snapshot:
+        logger.error("Erreur : aucun relevé valide reçu pendant la collecte.")
         return total, 1
     return total, 0
 

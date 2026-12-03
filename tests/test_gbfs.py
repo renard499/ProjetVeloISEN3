@@ -279,6 +279,40 @@ def test_periodic_collect_retries_and_stops_at_duration(
     assert "DEBUG" not in logfile
 
 
+@pytest.mark.parametrize("receive_duplicate", [False, True])
+def test_periodic_collect_without_new_snapshots(
+    receive_duplicate: bool,
+    data_folder: Path,
+    feeds: dict[str, dict],
+    clock: list[float],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    options = ["--gbfs-url", DISCOVERY_URL]
+    assert main(["init", *options]) == 0
+    history = data_folder / "vlille" / "history"
+    if receive_duplicate:
+        assert main(["collect", "--once", *options]) == 0
+    before = {path.name: path.read_bytes() for path in history.glob("*.csv")}
+    capsys.readouterr()
+
+    def fetch(url: str):
+        if receive_duplicate and clock:
+            return fetch_station_status(url)
+        raise GBFSError("Flux indisponible")
+
+    monkeypatch.setattr("velo.collect.fetch_station_status", fetch)
+    assert main(["collect", "--duration", "130s", *options]) == (
+        0 if receive_duplicate else 1
+    )
+
+    assert clock == [120, 10]
+    output = capsys.readouterr()
+    assert "Bilan : 0 relevés enregistrés" in output.out
+    assert ("aucun relevé valide reçu" in output.err) is (not receive_duplicate)
+    assert {path.name: path.read_bytes() for path in history.glob("*.csv")} == before
+
+
 def test_collect_until_uses_configured_interval_and_paris_time(
     data_folder: Path, feeds: dict[str, dict], clock: list[float]
 ) -> None:
