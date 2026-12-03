@@ -135,3 +135,48 @@ def test_station_list_rejects_missing_name(
     result = capsys.readouterr()
     assert not result.out
     assert "station.name" in result.err
+
+
+def test_station_search_is_partial_case_and_accent_insensitive(
+    realtime: tuple[Path, dict], capsys: pytest.CaptureFixture[str]
+) -> None:
+    _, responses = realtime
+    responses[STATIONS_URL]["data"]["stations"][1]["name"] = (
+        "Gare Lille Flandrès"
+    )
+
+    assert main(["station", "search", "lille flandres"]) == 0
+
+    assert capsys.readouterr().out.splitlines() == [
+        "ID Station",
+        "1 Gare Lille Flandrès",
+    ]
+
+
+def test_station_search_accepts_regular_expressions(
+    realtime: tuple[Path, dict], capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["station", "search", "^gare.*flandres$"]) == 0
+
+    assert capsys.readouterr().out.splitlines() == [
+        "ID Station",
+        "1 Gare Lille Flandres",
+    ]
+
+
+def test_station_search_reports_invalid_regular_expression(
+    realtime: tuple[Path, dict], capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["station", "search", "["]) == 1
+
+    result = capsys.readouterr()
+    assert not result.out
+    assert "Expression régulière invalide" in result.err
+
+
+def test_station_search_reports_no_matches(
+    realtime: tuple[Path, dict], capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["station", "search", "inconnu"]) == 0
+
+    assert "Aucune station ne correspond à 'inconnu'." in capsys.readouterr().out
