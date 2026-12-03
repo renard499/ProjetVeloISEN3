@@ -13,6 +13,13 @@ main, puis relancer la commande pour valider vos réglages.
 - `uv run velo init --force` rétablit les réglages par défaut et conserve les fichiers de données.
 - `uv run velo init --data-folder DOSSIER` utilise ce dossier pour l’exécution en cours. Dans le YAML, un chemin relatif dans `data.folder` part du dossier de `config.yaml`.
 
+## Commandes temps réel disponibles
+
+- `uv run velo status` télécharge le flux `station_status` et affiche son horodatage, les états des stations, les totaux de vélos et de places libres ainsi que le taux de remplissage. La commande avertit si les métadonnées locales sont absentes ou plus anciennes que `refresh.max_age_days`.
+- `uv run velo station list` télécharge `station_information` et affiche les identifiants et noms des stations, triés par nom.
+
+Une station est considérée **hors service** si elle n’est pas installée, ne permet pas la location ou ne permet pas le retour. Seules les stations en service sont ensuite classées comme **vides** (aucun vélo), **pleines** (aucune place libre) ou **disponibles**. Ainsi, une station hors service n’est pas comptée comme vide ou pleine.
+
 ## Répartition du travail
 
 ### Personne 1 · Installation, configuration, GBFS et collecte
@@ -28,8 +35,8 @@ main, puis relancer la commande pour valider vos réglages.
 
 ### Personne 2 · Commandes temps réel et tableau de bord
 
-- [ ] Implémenter `velo status`. Télécharger `station_status` à chaque lancement et afficher le nom du réseau, la date du flux (`last_updated`), le nombre de stations en service, hors service, vides et pleines, les totaux de vélos et places libres et le taux de remplissage. Inviter à lancer `velo refresh` si les fichiers en cache sont trop anciens.
-- [ ] Implémenter `velo station list` et `velo station search <texte>`. Afficher les noms et identifiants des stations et chercher par expression régulière. Définir le traitement de la casse, des accents et des correspondances partielles, puis le documenter. Prévoir la consultation d’une station par identifiant. L’énoncé la mentionne dans le tableau récapitulatif et laisse sa syntaxe à préciser.
+- [x] Implémenter `velo status`. Télécharger `station_status` à chaque lancement et afficher le nom du réseau, la date du flux (`last_updated`), le nombre de stations en service, hors service, vides et pleines, les totaux de vélos et places libres et le taux de remplissage. Inviter à lancer `velo refresh` si les fichiers en cache sont trop anciens.
+- [ ] Implémenter `velo station list` et `velo station search <texte>`. Afficher les noms et identifiants des stations et chercher par expression régulière. Définir le traitement de la casse, des accents et des correspondances partielles, puis le documenter. Prévoir la consultation d’une station par identifiant. L’énoncé la mentionne dans le tableau récapitulatif et laisse sa syntaxe à préciser. (`station list` est implémentée.)
 - [ ] Implémenter `velo favorites`, `velo favorites add <id>` et `velo favorites remove <id>`. Afficher l’état actuel des favoris et les conserver dans un fichier dédié. Limiter la liste à 10 stations. Gérer l’identifiant inconnu, le doublon, la liste pleine et le retrait d’une station absente. Si la liste est vide, expliquer comment ajouter un favori.
 - [ ] Implémenter `velo alerts [--low-bikes N] [--low-docks N]`. Grouper les stations hors service, vides ou presque vides, pleines ou presque pleines. Appliquer les seuils inclusifs et exclure les stations hors service des deux autres catégories. Signaler l’absence d’alertes.
 - [ ] Implémenter `velo dashboard [--refresh SECONDES]` avec un minimum de 60 s. Afficher le réseau, l’horodatage des données, le compte à rebours, les statistiques globales, les variations de vélos et de places libres des favoris et les alertes. Réutiliser les fonctions de `status`, `favorites` et `alerts`. En cas d’erreur réseau, signaler le problème en conservant le dernier affichage. Fermer avec Ctrl+C.
