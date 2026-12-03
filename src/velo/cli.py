@@ -10,10 +10,22 @@ from pathlib import Path
 
 from velo.collect import PARIS, run_collection
 from velo.config import LOG_LEVELS, Config, ConfigError, config_path, load_config
-from velo.gbfs import GBFSError, refresh_metadata
+from velo.gbfs import GBFSError, load_stations, refresh_metadata
 from velo.history import detect_periods, get_history_folder, read_history
 from velo.initialize import initialize
 from velo.journal import command_log
+from velo.query import (
+    GROUP_BY_CHOICES,
+    METRICS,
+    QueryFilters,
+    filter_releves,
+    format_metric_value,
+    parse_days,
+    parse_hours,
+    parse_time_bound,
+    resolve_time_bounds,
+    run_query,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -132,6 +144,76 @@ def _history(args: argparse.Namespace) -> int:
     return 0
 
 
+def _station_names(config: Config) -> dict[str, str]:
+    try:
+        return {s.station_id: s.name for s in load_stations(config.network_folder)}
+    except GBFSError:
+        return {}
+
+
+def _query(args: argparse.Namespace) -> int:
+    date_from, date_to = resolve_time_bounds(args.date_from, args.date_to)
+    days = parse_days(args.days) if args.days is not None else None
+    metrics = tuple(dict.fromkeys(args.metrics))
+    filters = QueryFilters(
+        date=args.date,
+        date_from=date_from,
+        date_to=date_to,
+        periods=tuple(args.periods) if args.periods is not None else None,
+        days=days,
+        hours=args.hours,
+        station=args.station,
+    )
+    config = _network_config(args)
+    with command_log(config.data_folder, args.log_level or config.log_level):
+        all_releves = read_history(get_history_folder(config.data_folder))
+    if not all_releves:
+        print(
+            "Erreur : historique vide. Lancez `velo collect` pour enregistrer des relevés.",
+            file=sys.stderr,
+        )
+        return 1
+    periods = detect_periods(all_releves)
+    selected = filter_releves(all_releves, filters, periods=periods)
+    if not selected:
+        print(
+            "Erreur : aucun relevé ne correspond aux critères demandés.",
+            file=sys.stderr,
+        )
+        return 1
+
+    rows = run_query(selected, metrics, group_by=args.group_by, top=args.top)
+    station_names = (
+        _station_names(config)
+        if filters.station is not None or args.group_by == "station"
+        else {}
+    )
+    plural = "s" if len(selected) > 1 else ""
+    print(f"{len(selected)} relevé{plural} sélectionné{plural}")
+    if filters.station is not None:
+        name = station_names.get(filters.station)
+        station_label = (
+            f"{filters.station} ({name})" if name is not None else filters.station
+        )
+        print(f"Station : {station_label}")
+    if args.group_by is None:
+        for metric in metrics:
+            print(f"{metric} : {format_metric_value(metric, rows[0].metrics[metric])}")
+    else:
+        for row in rows:
+            label = row.label
+            if args.group_by == "station":
+                name = station_names.get(str(row.key))
+                if name is not None:
+                    label = f"{row.key} ({name})"
+            values = " | ".join(
+                f"{metric} : {format_metric_value(metric, row.metrics[metric])}"
+                for metric in metrics
+            )
+            print(f"{label} : {values}")
+    return 0
+
+
 def _iso_date(value: str) -> date:
     try:
         return date.fromisoformat(value)
@@ -139,6 +221,25 @@ def _iso_date(value: str) -> date:
         raise argparse.ArgumentTypeError(
             "date valide attendue au format AAAA-MM-JJ."
         ) from None
+
+
+def _positive_int(value: str) -> int:
+    try:
+        number = int(value)
+    except ValueError:
+        number = 0
+    if number < 1:
+        raise argparse.ArgumentTypeError(
+            "entier positif supérieur ou égal à 1 attendu."
+        )
+    return number
+
+
+def _non_empty_text(value: str) -> str:
+    clean = value.strip()
+    if not clean:
+        raise argparse.ArgumentTypeError("valeur non vide attendue.")
+    return clean
 
 
 def _duration(value: str) -> int:
@@ -258,11 +359,85 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     history_parser.set_defaults(handler=_history)
 
+    query_help = "Analyser les relevés enregistrés."
+    query_parser = subparsers.add_parser(
+        "query", help=query_help, description=query_help
+    )
+    query_parser.add_argument(
+        "--metric",
+        dest="metrics",
+        required=True,
+        nargs="+",
+        choices=METRICS,
+        metavar="MÉTRIQUE",
+        help=f"Métriques à calculer ({', '.join(METRICS)}).",
+    )
+    query_parser.add_argument(
+        "--date",
+        type=_iso_date,
+        metavar="AAAA-MM-JJ",
+        help="Filtrer sur une journée précise.",
+    )
+    query_parser.add_argument(
+        "--from",
+        dest="date_from",
+        type=parse_time_bound,
+        metavar="DATE_HEURE",
+        help="Borne de début (AAAA-MM-JJ ou \"AAAA-MM-JJ HH:MM\").",
+    )
+    query_parser.add_argument(
+        "--to",
+        dest="date_to",
+        type=parse_time_bound,
+        metavar="DATE_HEURE",
+        help="Borne de fin (AAAA-MM-JJ ou \"AAAA-MM-JJ HH:MM\").",
+    )
+    query_parser.add_argument(
+        "--period",
+        dest="periods",
+        nargs="+",
+        type=_positive_int,
+        metavar="N",
+        help="Numéro(s) de période issue(s) de velo history.",
+    )
+    query_parser.add_argument(
+        "--days",
+        nargs="+",
+        metavar="JOURS",
+        help="Jours ciblés : weekdays, weekend ou noms de jours.",
+    )
+    query_parser.add_argument(
+        "--hours",
+        type=parse_hours,
+        metavar="PLAGE",
+        help="Plage horaire en heure de Paris (ex. 7-9).",
+    )
+    query_parser.add_argument(
+        "--station",
+        type=_non_empty_text,
+        metavar="ID",
+        help="Limiter l'analyse à une station.",
+    )
+    query_parser.add_argument(
+        "--by",
+        dest="group_by",
+        choices=GROUP_BY_CHOICES,
+        help=f"Regrouper les résultats ({', '.join(GROUP_BY_CHOICES)}).",
+    )
+    query_parser.add_argument(
+        "--top",
+        type=_positive_int,
+        metavar="N",
+        help="Limiter le classement aux N premiers résultats.",
+    )
+    query_parser.set_defaults(handler=_query)
+
     for command_parser in (
         init_parser,
         refresh_parser,
         collect_parser,
         history_parser,
+        query_parser,
     ):
         _add_network_options(command_parser)
 
@@ -272,7 +447,6 @@ def main(argv: Sequence[str] | None = None) -> int:
         "favorites": "Consulter et gérer les stations favorites.",
         "alerts": "Lister les alertes du réseau.",
         "dashboard": "Afficher le tableau de bord en temps réel.",
-        "query": "Analyser les relevés enregistrés.",
     }
     for name, description in commands.items():
         subparsers.add_parser(name, help=description, description=description)
