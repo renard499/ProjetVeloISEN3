@@ -1,34 +1,38 @@
+import json
+from io import BytesIO
 from pathlib import Path
+from urllib.request import Request
 
-from velo import cli
-from velo.config import Config
-from velo.gbfs import StationInformation
+import pytest
 
+from velo.cli import main
+from velo.gbfs import METADATA_FEEDS
 
-def _config(data_folder: Path) -> Config:
-    return Config(
-        network_name="V’Lille",
-        gbfs_url="https://example.test/gbfs.json",
-        data_folder=data_folder,
-        max_age_days=7,
-        interval_seconds=120,
-        low_bikes=2,
-        low_docks=2,
-        refresh_seconds=60,
-        log_level="INFO",
-    )
+DISCOVERY_URL = "https://example.test/gbfs.json"
+STATUS_URL = "https://example.test/status.json"
+STATIONS_URL = "https://example.test/stations.json"
 
 
-def test_status_fetches_and_displays_summary(
-    tmp_path: Path, monkeypatch, capsys
-) -> None:
-    monkeypatch.setattr(cli, "config_path", lambda: tmp_path / "config.yaml")
-    monkeypatch.setattr(cli, "load_config", lambda _path: _config(tmp_path))
-    monkeypatch.setattr(
-        cli,
-        "fetch_station_status",
-        lambda _url: {
-            "last_updated": 1_795_689_300,
+@pytest.fixture
+def realtime(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, dict]:
+    config = tmp_path / "config.yaml"
+    config.write_text(f"network:\n  gbfs_url: {DISCOVERY_URL}\n", encoding="utf-8")
+    data = tmp_path / "data"
+    monkeypatch.setattr("velo.config.user_config_path", lambda *a, **k: tmp_path)
+    monkeypatch.setattr("velo.config.user_data_path", lambda *a, **k: data)
+    responses = {
+        DISCOVERY_URL: {
+            "data": {
+                "fr": {
+                    "feeds": [
+                        {"name": "station_status", "url": STATUS_URL},
+                        {"name": "station_information", "url": STATIONS_URL},
+                    ]
+                }
+            },
+        },
+        STATUS_URL: {
+            "last_updated": 0,
             "data": {
                 "stations": [
                     {
@@ -43,41 +47,91 @@ def test_status_fetches_and_displays_summary(
                         "station_id": "2",
                         "num_bikes_available": 0,
                         "num_docks_available": 0,
-                        "is_installed": False,
-                        "is_renting": False,
+                        "is_installed": True,
+                        "is_renting": True,
                         "is_returning": False,
                     },
                 ]
             },
         },
-    )
+        STATIONS_URL: {
+            "data": {
+                "stations": [
+                    {"station_id": "2", "name": "Vauban", "lat": 50.6, "lon": 3.1},
+                    {
+                        "station_id": 1,
+                        "name": "Gare Lille Flandres",
+                        "lat": 50.6,
+                        "lon": 3.1,
+                    },
+                ]
+            }
+        },
+    }
 
-    assert cli.main(["status"]) == 0
+    def fake_urlopen(request: Request, *, timeout: float) -> BytesIO:
+        assert request.get_header("User-agent")
+        assert request.get_header("Accept") == "application/json"
+        assert timeout > 0
+        return BytesIO(json.dumps(responses[request.full_url]).encode())
 
-    output = capsys.readouterr().out
-    assert "V’Lille - données du" in output
-    assert "Stations en service 1 / 2 hors service 1" in output
-    assert "vides 0 pleines 0" in output
-    assert "Vélos disponibles 3 places libres 7" in output
-    assert "taux de remplissage 30 %" in output
-    assert "Lancez velo refresh." in output
+    monkeypatch.setattr("velo.gbfs.urlopen", fake_urlopen)
+    return data, responses
+
+
+def test_status_fetches_and_displays_summary(
+    realtime: tuple[Path, dict], capsys: pytest.CaptureFixture[str]
+) -> None:
+    data, _ = realtime
+    assert main(["status"]) == 0
+
+    result = capsys.readouterr()
+    assert "V’Lille - données du 01/01/1970 à 01:00" in result.out
+    assert "Stations en service 1 / 2 hors service 1" in result.out
+    assert "vides 0 pleines 0" in result.out
+    assert "Vélos disponibles 3 places libres 7" in result.out
+    assert "Taux de remplissage 30 %" in result.out
+    assert "Lancez velo refresh." in result.err
+    assert "Lancez velo refresh." in (data / "velo.log").read_text(encoding="utf-8")
+
+
+def test_status_honors_cache_age_override(
+    realtime: tuple[Path, dict],
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    data, _ = realtime
+    folder = data / "vlille"
+    folder.mkdir(parents=True)
+    for feed in METADATA_FEEDS:
+        (folder / f"{feed}.json").write_text("{}", encoding="utf-8")
+    now = max(path.stat().st_mtime for path in folder.glob("*.json")) + 3600
+    monkeypatch.setattr("velo.gbfs.time", lambda: now)
+
+    assert main(["status"]) == 0
+    assert "Lancez velo refresh." not in capsys.readouterr().err
+    assert main(["status", "--max-age-days", "0"]) == 0
+    assert "Lancez velo refresh." in capsys.readouterr().err
 
 
 def test_station_list_displays_sorted_stations(
-    tmp_path: Path, monkeypatch, capsys
+    realtime: tuple[Path, dict], capsys: pytest.CaptureFixture[str]
 ) -> None:
-    monkeypatch.setattr(cli, "config_path", lambda: tmp_path / "config.yaml")
-    monkeypatch.setattr(cli, "load_config", lambda _path: _config(tmp_path))
-    monkeypatch.setattr(
-        cli,
-        "fetch_station_information",
-        lambda _url: (
-            StationInformation("2", "Vauban"),
-            StationInformation("1", "Gare Lille Flandres"),
-        ),
-    )
+    assert main(["station", "list"]) == 0
+    assert capsys.readouterr().out.splitlines() == [
+        "ID Station",
+        "1 Gare Lille Flandres",
+        "2 Vauban",
+    ]
 
-    assert cli.main(["station", "list"]) == 0
 
-    output = capsys.readouterr().out
-    assert output.index("1 Gare Lille Flandres") < output.index("2 Vauban")
+def test_station_list_rejects_missing_name(
+    realtime: tuple[Path, dict], capsys: pytest.CaptureFixture[str]
+) -> None:
+    _, responses = realtime
+    del responses[STATIONS_URL]["data"]["stations"][0]["name"]
+
+    assert main(["station", "list"]) == 1
+    result = capsys.readouterr()
+    assert not result.out
+    assert "station.name" in result.err

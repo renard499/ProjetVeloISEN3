@@ -115,7 +115,7 @@ def _parse_station(value: object, index: int) -> StationStatus:
         station_id=str(station_id),
         bikes=_non_negative_int(
             item.get("num_bikes_available"),
-            f"data.stations[{index}].num_bikes_available"
+            f"data.stations[{index}].num_bikes_available",
         ),
         docks=_non_negative_int(
             item.get("num_docks_available"),

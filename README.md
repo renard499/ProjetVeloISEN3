@@ -4,18 +4,25 @@ Vélo est un outil en ligne de commande Python pour consulter l’état du rése
 
 Ce plan répartit le socle obligatoire entre les trois membres de l’équipe.
 
-## Initialisation locale
+## Initialisation et premiers relevés
 
 Depuis le dépôt, lancer `uv run velo init`. La commande affiche l’emplacement de
-`config.yaml` et prépare le dossier d’historique. Vous pouvez modifier le YAML à la
-main, puis relancer la commande pour valider vos réglages.
+`config.yaml`, prépare le dossier d’historique et télécharge les métadonnées de
+V’Lille. Si le téléchargement échoue, les fichiers locaux restent disponibles et
+la commande affiche un avertissement. Vous pouvez modifier le YAML à la main,
+puis relancer la commande pour valider vos réglages.
 
 - `uv run velo init --force` rétablit les réglages par défaut et conserve les fichiers de données.
-- `uv run velo init --data-folder DOSSIER` utilise ce dossier pour l’exécution en cours. Dans le YAML, un chemin relatif dans `data.folder` part du dossier de `config.yaml`.
+- `uv run velo refresh` télécharge de nouveau les trois fichiers JSON et affiche le nombre de stations et la date de mise à jour.
+- `uv run velo collect --once` enregistre l’état courant dans le CSV du jour. Le nom du fichier et `timestamp` suivent le `last_updated` du flux en heure de Paris. Un relevé déjà enregistré est ignoré et un `last_reported` absent reste vide.
+- `uv run velo collect` relève le réseau immédiatement, puis à l’intervalle défini dans `collect.interval_seconds`, jusqu’à Ctrl+C. `--interval 60` remplace cet intervalle pour une exécution. Le minimum est de 60 secondes.
+- `uv run velo collect --duration 30m` arrête la collecte après 30 minutes. Les unités possibles sont `s`, `m` et `h`. `uv run velo collect --until "2026-12-01 18:00"` l’arrête à l’heure indiquée à Paris. Une requête en cours peut finir avant l’affichage du bilan. En cas de panne réseau, le mode périodique reprend au prochain intervalle.
+- Si aucun relevé valide n’a été reçu avant l’arrêt programmé, `collect` renvoie le code de sortie `1`. Un relevé valide déjà enregistré compte comme une collecte réussie sans ajouter de ligne au CSV.
+- Les trois commandes acceptent `--data-folder DOSSIER`, `--gbfs-url URL` et `--log-level NIVEAU` pour une seule exécution. Le journal `velo.log` est écrit dans le dossier de données utilisé. Les erreurs et avertissements restent visibles au terminal. Dans le YAML, un chemin relatif dans `data.folder` part du dossier de `config.yaml`.
 
 ## Commandes temps réel disponibles
 
-- `uv run velo status` télécharge le flux `station_status` et affiche son horodatage, les états des stations, les totaux de vélos et de places libres ainsi que le taux de remplissage. La commande avertit si les métadonnées locales sont absentes ou plus anciennes que `refresh.max_age_days`.
+- `uv run velo status` télécharge le flux `station_status` et affiche son horodatage en heure de Paris, les états des stations, les totaux de vélos et de places libres ainsi que le taux de remplissage. La commande avertit si les métadonnées locales sont absentes ou plus anciennes que `refresh.max_age_days`. L’option `--max-age-days JOURS` remplace ce réglage pour une exécution.
 - `uv run velo station list` télécharge `station_information` et affiche les identifiants et noms des stations, triés par nom.
 
 Une station est considérée **hors service** si elle n’est pas installée, ne permet pas la location ou ne permet pas le retour. Seules les stations en service sont ensuite classées comme **vides** (aucun vélo), **pleines** (aucune place libre) ou **disponibles**. Ainsi, une station hors service n’est pas comptée comme vide ou pleine.
@@ -44,10 +51,10 @@ Une station est considérée **hors service** si elle n’est pas installée, ne
 
 ### Personne 3 · Historique et analyse
 
-- [ ] Lire les CSV journaliers du réseau et reconstituer les relevés. Signaler et journaliser les lignes invalides. Définir avec la personne 1 un petit jeu de CSV commun pour les tests.
-- [ ] Implémenter `velo history [--from AAAA-MM-JJ] [--to AAAA-MM-JJ]`. Reconstituer les périodes selon l’écart entre relevés, y compris à travers minuit et lorsqu’un fichier contient plusieurs périodes. Les numéroter de la plus ancienne à la plus récente et afficher le début, la fin, la durée et le nombre de relevés. Inviter à lancer `velo collect` si l’historique est vide.
-- [ ] Implémenter `velo query --metric MÉTRIQUE [MÉTRIQUE ...]` avec les filtres `--date`, `--from` / `--to` (dates et heures), `--period N [N ...]` (numéros de `history`), `--days` (`weekdays`, `weekend` ou une liste de jours), `--hours` (par exemple `7-9`) et `--station <id>`. En l’absence de sélection par date ou période, interroger tout l’historique en appliquant les autres filtres demandés.
-- [ ] Calculer `avg_bikes` et `avg_docks` (moyennes des vélos disponibles et des places libres), `empty_rate` et `full_rate` (proportions des relevés où la station est vide ou pleine). Permettre plusieurs métriques dans une requête, le regroupement avec `--by station|hour|weekday|day` et la limitation du classement avec `--top N`.
+- [x] Lire les CSV journaliers du réseau et reconstituer les relevés. Signaler et journaliser les lignes invalides. Définir avec la personne 1 un petit jeu de CSV commun pour les tests.
+- [x] Implémenter `velo history [--from AAAA-MM-JJ] [--to AAAA-MM-JJ]`. Reconstituer les périodes selon l’écart entre relevés, y compris à travers minuit et lorsqu’un fichier contient plusieurs périodes. Les numéroter de la plus ancienne à la plus récente et afficher le début, la fin, la durée et le nombre de relevés. Inviter à lancer `velo collect` si l’historique est vide.
+- [x] Implémenter `velo query --metric MÉTRIQUE [MÉTRIQUE ...]` avec les filtres `--date`, `--from` / `--to` (dates et heures), `--period N [N ...]` (numéros de `history`), `--days` (`weekdays`, `weekend` ou une liste de jours), `--hours` (par exemple `7-9`) et `--station <id>`. En l’absence de sélection par date ou période, interroger tout l’historique en appliquant les autres filtres demandés.
+- [x] Calculer `avg_bikes` et `avg_docks` (moyennes des vélos disponibles et des places libres), `empty_rate` et `full_rate` (proportions des relevés où la station est vide ou pleine). Permettre plusieurs métriques dans une requête, le regroupement avec `--by station|hour|weekday|day` et la limitation du classement avec `--top N`.
 - [ ] Calculer sur les relevés disponibles et afficher leur nombre. Avertir si la sélection comporte des interruptions. Si elle est vide, afficher les périodes disponibles et renvoyer une erreur.
 - [ ] Définir et justifier le seuil de séparation des périodes. Documenter le traitement des bornes de dates et d’heures et l’ordre du classement avec plusieurs métriques. Tester les filtres, les regroupements, les métriques, les interruptions et les périodes qui traversent minuit.
 

@@ -2,13 +2,19 @@
 
 from pathlib import Path
 
-from velo.config import default_settings, load_config, validate_config, write_config
+from velo.config import (
+    Config,
+    default_settings,
+    load_config,
+    validate_config,
+    write_config,
+)
 
 
 def initialize(
-    path: Path, *, force: bool, data_folder: Path | None = None
-) -> tuple[Path, bool]:
-    """Préparer les dossiers, puis retourner le dossier utilisé et l’état de l’écriture."""
+    path: Path, *, force: bool, data_folder: Path | None, gbfs_url: str | None
+) -> tuple[Config, bool]:
+    """Préparer les dossiers et retourner la configuration effective."""
     if path.exists() and not force:
         config = load_config(path)
         settings = None
@@ -16,12 +22,8 @@ def initialize(
         settings = default_settings()
         config = validate_config(settings, relative_to=path.parent)
 
-    folder = (
-        data_folder.expanduser().absolute()
-        if data_folder is not None
-        else config.data_folder
-    )
-    (folder / "vlille" / "history").mkdir(parents=True, exist_ok=True)
+    config = config.with_overrides(data_folder=data_folder, gbfs_url=gbfs_url)
+    (config.network_folder / "history").mkdir(parents=True, exist_ok=True)
     if settings is not None:
         write_config(path, settings, force=force)
-    return folder, settings is not None
+    return config, settings is not None
