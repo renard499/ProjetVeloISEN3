@@ -10,7 +10,14 @@ from pathlib import Path
 
 from velo.collect import PARIS, run_collection
 from velo.config import LOG_LEVELS, Config, ConfigError, config_path, load_config
-from velo.gbfs import GBFSError, load_stations, refresh_metadata
+from velo.gbfs import (
+    GBFSError,
+    fetch_station_information,
+    fetch_station_status,
+    load_stations,
+    metadata_stale,
+    refresh_metadata,
+)
 from velo.history import detect_periods, get_history_folder, read_history
 from velo.initialize import initialize
 from velo.journal import command_log
@@ -26,6 +33,7 @@ from velo.query import (
     resolve_time_bounds,
     run_query,
 )
+from velo.station_status import summarize
 
 logger = logging.getLogger(__name__)
 
@@ -102,6 +110,59 @@ def _collect(args: argparse.Namespace) -> int:
         logger.debug("%s", summary)
     print(summary)
     return result
+
+
+def _status(args: argparse.Namespace) -> int:
+    config = _network_config(args)
+    max_age_days = (
+        config.max_age_days if args.max_age_days is None else args.max_age_days
+    )
+    if max_age_days < 0:
+        raise ConfigError("--max-age-days doit être supérieur ou égal à 0.")
+
+    with command_log(config.data_folder, args.log_level or config.log_level):
+        try:
+            feed = fetch_station_status(config.gbfs_url)
+            updated_at = datetime.fromtimestamp(feed.last_updated, tz=PARIS)
+            stale = metadata_stale(config.network_folder, max_age_days)
+        except (ValueError, OSError, OverflowError) as error:
+            logger.error("Erreur : %s", error)
+            return 1
+        if stale:
+            logger.warning(
+                "Avertissement : les métadonnées sont absentes ou trop anciennes. "
+                "Lancez velo refresh."
+            )
+
+    summary = summarize(feed)
+    print(f"{config.network_name} - données du {updated_at:%d/%m/%Y à %H:%M}")
+    print(
+        f"Stations en service {summary.in_service} / {summary.station_count} "
+        f"hors service {summary.out_of_service}"
+    )
+    print(f"vides {summary.empty} pleines {summary.full}")
+    print(f"Vélos disponibles {summary.bikes} places libres {summary.docks}")
+    print(f"Taux de remplissage {summary.fill_rate:.0f} %")
+    return 0
+
+
+def _station_list(args: argparse.Namespace) -> int:
+    config = _network_config(args)
+    with command_log(config.data_folder, args.log_level or config.log_level):
+        try:
+            stations = fetch_station_information(config.gbfs_url)
+        except GBFSError as error:
+            logger.error("Erreur : %s", error)
+            return 1
+
+    print("ID Station")
+    for station in sorted(
+        stations, key=lambda item: (item.name.casefold(), item.station_id)
+    ):
+        print(f"{station.station_id} {station.name}")
+    if not stations:
+        print("Aucune station trouvée.")
+    return 0
 
 
 def _format_duration(delta: timedelta) -> str:
@@ -432,18 +493,41 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     query_parser.set_defaults(handler=_query)
 
+    status_help = "Résumer l’état actuel du réseau."
+    status_parser = subparsers.add_parser(
+        "status", help=status_help, description=status_help
+    )
+    status_parser.add_argument(
+        "--max-age-days",
+        type=int,
+        metavar="JOURS",
+        help="Âge maximal des métadonnées du réseau.",
+    )
+    status_parser.set_defaults(handler=_status)
+
+    station_help = "Consulter, rechercher ou lister les stations."
+    station_parser = subparsers.add_parser(
+        "station", help=station_help, description=station_help
+    )
+    station_subparsers = station_parser.add_subparsers(title="commandes station")
+    station_list_help = "Lister les identifiants et noms des stations."
+    station_list_parser = station_subparsers.add_parser(
+        "list", help=station_list_help, description=station_list_help
+    )
+    station_list_parser.set_defaults(handler=_station_list)
+
     for command_parser in (
         init_parser,
         refresh_parser,
         collect_parser,
         history_parser,
         query_parser,
+        status_parser,
+        station_list_parser,
     ):
         _add_network_options(command_parser)
 
     commands = {
-        "status": "Résumer l’état actuel du réseau.",
-        "station": "Consulter, rechercher ou lister les stations.",
         "favorites": "Consulter et gérer les stations favorites.",
         "alerts": "Lister les alertes du réseau.",
         "dashboard": "Afficher le tableau de bord en temps réel.",
@@ -461,5 +545,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         except (GBFSError, ConfigError, OSError, RuntimeError) as error:
             print(f"Erreur : {error}", file=sys.stderr)
             return 1
+    if args.command == "station":
+        station_parser.print_help()
+        return 0
 
     parser.exit(1, f"velo {args.command} : commande en cours de développement.\n")

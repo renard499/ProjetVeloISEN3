@@ -169,6 +169,11 @@ def refresh_metadata(url: str, folder: Path) -> tuple[datetime, int]:
     return datetime.now().astimezone(), count
 
 
+def fetch_station_information(url: str) -> tuple[Station, ...]:
+    """Télécharger les informations des stations et valider leur format."""
+    return _stations(_fetch(_discover(url), "station_information"))
+
+
 def fetch_station_status(url: str) -> StationStatusFeed:
     """Télécharger et convertir l’état actuel des stations."""
     payload = _fetch(_discover(url), "station_status")
