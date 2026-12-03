@@ -444,14 +444,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         dest="date_from",
         type=parse_time_bound,
         metavar="DATE_HEURE",
-        help='Borne de début (AAAA-MM-JJ ou "AAAA-MM-JJ HH:MM").',
+        help="Borne de début (AAAA-MM-JJ ou \"AAAA-MM-JJ HH:MM\").",
     )
     query_parser.add_argument(
         "--to",
         dest="date_to",
         type=parse_time_bound,
         metavar="DATE_HEURE",
-        help='Borne de fin (AAAA-MM-JJ ou "AAAA-MM-JJ HH:MM").',
+        help="Borne de fin (AAAA-MM-JJ ou \"AAAA-MM-JJ HH:MM\").",
     )
     query_parser.add_argument(
         "--period",
