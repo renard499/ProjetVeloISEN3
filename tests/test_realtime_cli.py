@@ -1,12 +1,13 @@
 import json
-from io import BytesIO
+from io import BytesIO, StringIO
 from pathlib import Path
 from urllib.request import Request
 
 import pytest
 
 from velo.cli import main
-from velo.gbfs import METADATA_FEEDS
+from velo.gbfs import METADATA_FEEDS, GBFSError, fetch_station_status
+from velo.station_status import StationStatusFeed
 
 DISCOVERY_URL = "https://example.test/gbfs.json"
 STATUS_URL = "https://example.test/status.json"
@@ -315,3 +316,110 @@ def test_alerts_report_when_no_stations_match_thresholds(
     assert main(["alerts", "--low-bikes", "0", "--low-docks", "0"]) == 0
 
     assert "Aucune alerte." in capsys.readouterr().out
+
+
+def test_search_keeps_regex_character_classes(
+    realtime: tuple[Path, dict], capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["station", "search", r"^\D+$"]) == 0
+    assert "1 Gare Lille Flandres" in capsys.readouterr().out
+
+
+def test_station_show_reports_state_and_availability(
+    realtime: tuple[Path, dict], capsys: pytest.CaptureFixture[str]
+) -> None:
+    _, responses = realtime
+    assert main(["station", "show", "2"]) == 0
+    output = capsys.readouterr().out
+    assert "2 Vauban" in output
+    assert "Vélos disponibles : 0" in output
+    assert "Places libres : 0" in output
+    assert "État : Hors service" in output
+
+    responses[STATUS_URL]["data"]["stations"].pop()
+    assert main(["station", "show", "2"]) == 0
+    assert "Données de disponibilité indisponibles." in capsys.readouterr().out
+
+    assert main(["station", "show", "999"]) == 1
+    assert "la station 999 n'existe pas" in capsys.readouterr().err
+
+
+def test_dashboard_refreshes_keeps_last_frame_and_reports_favorite_deltas(
+    realtime: tuple[Path, dict],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    data, responses = realtime
+    assert main(["favorites", "add", "1"]) == 0
+    capsys.readouterr()
+
+    waits: list[float] = []
+    fetches: list[str] = []
+
+    def wait(seconds: float) -> None:
+        if len(waits) == 2:
+            raise KeyboardInterrupt
+        waits.append(seconds)
+
+    def fetch(url: str) -> StationStatusFeed:
+        fetches.append(url)
+        if len(fetches) == 2:
+            raise GBFSError("panne simulée")
+        if len(fetches) == 3:
+            responses[STATUS_URL]["last_updated"] = 120
+            station = responses[STATUS_URL]["data"]["stations"][0]
+            station["num_bikes_available"] = 5
+            station["num_docks_available"] = 5
+        return fetch_station_status(url)
+
+    monkeypatch.setattr("velo.realtime.monotonic", lambda: sum(waits))
+    monkeypatch.setattr("velo.realtime.sleep", wait)
+    monkeypatch.setattr("velo.realtime.fetch_station_status", fetch)
+    assert main(["dashboard", "--refresh", "65", "--low-bikes", "4"]) == 130
+
+    result = capsys.readouterr()
+    assert waits == [65, 65]
+    assert fetches == [DISCOVERY_URL] * 3
+    assert result.out.count("1 Gare Lille Flandres 3 7 En service") == 2
+    assert "1 Gare Lille Flandres 5 5 En service (vélos +2, places -2)" in result.out
+    assert "  1 Gare Lille Flandres (3 vélos)" in result.out
+    assert "Hors service (1)" in result.out and "  2 Vauban" in result.out
+    assert "mise à jour impossible (panne simulée)" in result.out
+    assert "Prochaine mise à jour dans 65 s." in result.out
+    assert "Tableau de bord arrêté." in result.out
+    assert "panne simulée" in (data / "velo.log").read_text(encoding="utf-8")
+
+
+def test_dashboard_rejects_refresh_below_minimum(
+    realtime: tuple[Path, dict], capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["dashboard", "--refresh", "59"]) == 1
+    assert "--refresh doit être supérieur ou égal à 60" in capsys.readouterr().err
+
+
+def test_dashboard_updates_countdown_in_a_terminal(
+    realtime: tuple[Path, dict], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class Terminal(StringIO):
+        def isatty(self) -> bool:
+            return True
+
+    output = Terminal()
+    waits: list[float] = []
+
+    def wait(seconds: float) -> None:
+        if waits:
+            raise KeyboardInterrupt
+        waits.append(seconds)
+
+    with monkeypatch.context() as terminal:
+        terminal.setenv("TERM", "xterm")
+        terminal.setattr("velo.realtime.sys.stdout", output)
+        terminal.setattr("velo.realtime.monotonic", lambda: sum(waits))
+        terminal.setattr("velo.realtime.sleep", wait)
+        assert main(["dashboard"]) == 130
+
+    assert waits == [1]
+    assert output.getvalue().count("\x1b[2J") == 1
+    assert "Prochaine mise à jour dans 60 s." in output.getvalue()
+    assert "Prochaine mise à jour dans 59 s." in output.getvalue()

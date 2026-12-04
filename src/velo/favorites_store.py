@@ -18,7 +18,7 @@ def load_favorites(folder: Path) -> tuple[str, ...]:
         content = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError:
         return ()
-    except (OSError, json.JSONDecodeError) as error:
+    except (OSError, UnicodeError, json.JSONDecodeError) as error:
         raise FavoritesError(f"Impossible de lire les favoris ({error}).") from error
 
     if (

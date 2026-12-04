@@ -40,7 +40,15 @@ from velo.query import (
     resolve_time_bounds,
     run_query,
 )
-from velo.station_status import StationStatusFeed, summarize
+from velo.realtime import (
+    NO_FAVORITES,
+    alert_lines,
+    favorite_lines,
+    fetch_named_status,
+    run_dashboard,
+    state_label,
+    summary_lines,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -141,15 +149,8 @@ def _status(args: argparse.Namespace) -> int:
                 "Lancez velo refresh."
             )
 
-    summary = summarize(feed)
     print(f"{config.network_name} - données du {updated_at:%d/%m/%Y à %H:%M}")
-    print(
-        f"Stations en service {summary.in_service} / {summary.station_count} "
-        f"hors service {summary.out_of_service}"
-    )
-    print(f"vides {summary.empty} pleines {summary.full}")
-    print(f"Vélos disponibles {summary.bikes} places libres {summary.docks}")
-    print(f"Taux de remplissage {summary.fill_rate:.0f} %")
+    print(*summary_lines(feed), sep="\n")
     return 0
 
 
@@ -173,12 +174,10 @@ def _station_list(args: argparse.Namespace) -> int:
 
 
 def _normalize_station_search(value: str) -> str:
-    """Normaliser la casse et les accents pour chercher dans les noms."""
-    decomposed = unicodedata.normalize("NFD", value.casefold())
+    """Retirer les accents en conservant la casse des opérateurs regex."""
+    decomposed = unicodedata.normalize("NFD", value)
     return "".join(
-        character
-        for character in decomposed
-        if unicodedata.category(character) != "Mn"
+        character for character in decomposed if unicodedata.category(character) != "Mn"
     )
 
 
@@ -186,7 +185,7 @@ def _station_search(args: argparse.Namespace) -> int:
     """Chercher les stations dont le nom correspond à une expression régulière."""
     pattern = _normalize_station_search(args.text)
     try:
-        expression = re.compile(pattern)
+        expression = re.compile(pattern, re.IGNORECASE)
     except re.error as error:
         raise ConfigError(f"Expression régulière invalide : {error}") from error
 
@@ -213,10 +212,33 @@ def _station_search(args: argparse.Namespace) -> int:
     return 0
 
 
-def _station_status_by_id(config: Config) -> tuple[dict[str, str], StationStatusFeed]:
-    stations = fetch_station_information(config.gbfs_url)
-    feed = fetch_station_status(config.gbfs_url)
-    return ({station.station_id: station.name for station in stations}, feed)
+def _station_show(args: argparse.Namespace) -> int:
+    config = _network_config(args)
+    with command_log(config.data_folder, args.log_level or config.log_level):
+        try:
+            names, feed = fetch_named_status(config.gbfs_url)
+            updated_at = datetime.fromtimestamp(feed.last_updated, tz=PARIS)
+        except (ValueError, OSError, OverflowError) as error:
+            logger.error("Erreur : %s", error)
+            return 1
+        station = next(
+            (item for item in feed.stations if item.station_id == args.station_id), None
+        )
+        name = names.get(args.station_id)
+        if name is None and station is None:
+            logger.error("Erreur : la station %s n'existe pas.", args.station_id)
+            return 1
+
+    print(
+        f"{args.station_id} {name or 'Station'} - données du {updated_at:%d/%m/%Y à %H:%M}"
+    )
+    if station is None:
+        print("Données de disponibilité indisponibles.")
+    else:
+        print(f"Vélos disponibles : {station.bikes}")
+        print(f"Places libres : {station.docks}")
+        print(f"État : {state_label(station)}")
+    return 0
 
 
 def _favorites(args: argparse.Namespace) -> int:
@@ -228,31 +250,15 @@ def _favorites(args: argparse.Namespace) -> int:
             logger.error("Erreur : %s", error)
             return 1
         if not favorites:
-            print("Aucun favori. Ajoutez une station avec `velo favorites add <id>`.")
+            print(NO_FAVORITES)
             return 0
         try:
-            names, feed = _station_status_by_id(config)
+            names, feed = fetch_named_status(config.gbfs_url)
         except GBFSError as error:
             logger.error("Erreur : %s", error)
             return 1
 
-    status_by_id = {station.station_id: station for station in feed.stations}
-    print("ID Station Vélos Places État")
-    for station_id in favorites:
-        name = names.get(station_id, station_id)
-        status = status_by_id.get(station_id)
-        if status is None:
-            print(f"{station_id} {name} données indisponibles")
-            continue
-        if not status.is_in_service:
-            state = "Hors service"
-        elif status.bikes == 0:
-            state = "Vide"
-        elif status.docks == 0:
-            state = "Pleine"
-        else:
-            state = "En service"
-        print(f"{station_id} {name} {status.bikes} {status.docks} {state}")
+    print(*favorite_lines(favorites, names, feed), sep="\n")
     return 0
 
 
@@ -289,51 +295,26 @@ def _alerts(args: argparse.Namespace) -> int:
     low_docks = config.low_docks if args.low_docks is None else args.low_docks
     with command_log(config.data_folder, args.log_level or config.log_level):
         try:
-            names, feed = _station_status_by_id(config)
-        except GBFSError as error:
+            names, feed = fetch_named_status(config.gbfs_url)
+            updated_at = datetime.fromtimestamp(feed.last_updated, tz=PARIS)
+        except (ValueError, OSError, OverflowError) as error:
             logger.error("Erreur : %s", error)
             return 1
 
-    out_of_service: list[tuple[str, str]] = []
-    low_bike_stations: list[tuple[str, str, int]] = []
-    low_dock_stations: list[tuple[str, str, int]] = []
-    for station in feed.stations:
-        station_name = names.get(station.station_id, station.station_id)
-        if not station.is_in_service:
-            out_of_service.append((station.station_id, station_name))
-            continue
-        if station.bikes <= low_bikes:
-            low_bike_stations.append(
-                (station.station_id, station_name, station.bikes)
-            )
-        if station.docks <= low_docks:
-            low_dock_stations.append(
-                (station.station_id, station_name, station.docks)
-            )
-
-    updated_at = datetime.fromtimestamp(feed.last_updated, tz=PARIS)
     print(f"{config.network_name} - alertes du {updated_at:%d/%m/%Y à %H:%M}")
-    _print_alert_group("Hors service", out_of_service)
-    _print_alert_group("Vides ou presque", low_bike_stations, "vélos")
-    _print_alert_group("Pleines ou presque", low_dock_stations, "places")
-    if not (out_of_service or low_bike_stations or low_dock_stations):
-        print("Aucune alerte.")
+    print(*alert_lines(feed, names, low_bikes, low_docks), sep="\n")
     return 0
 
 
-def _print_alert_group(
-    title: str,
-    stations: list[tuple[str, str]] | list[tuple[str, str, int]],
-    unit: str | None = None,
-) -> None:
-    print(f"{title} ({len(stations)})")
-    for station in stations:
-        if unit is None:
-            station_id, name = station
-            print(f"  {station_id} {name}")
-        else:
-            station_id, name, count = station
-            print(f"  {station_id} {name} ({count} {unit})")
+def _dashboard(args: argparse.Namespace) -> int:
+    config = _network_config(args)
+    interval = config.refresh_seconds if args.refresh is None else args.refresh
+    if interval < 60:
+        raise ConfigError("--refresh doit être supérieur ou égal à 60 secondes.")
+    low_bikes = config.low_bikes if args.low_bikes is None else args.low_bikes
+    low_docks = config.low_docks if args.low_docks is None else args.low_docks
+    with command_log(config.data_folder, args.log_level or config.log_level):
+        return run_dashboard(config, interval, low_bikes=low_bikes, low_docks=low_docks)
 
 
 def _format_duration(delta: timedelta) -> str:
@@ -710,6 +691,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     station_search_parser.set_defaults(handler=_station_search)
 
+    station_show_help = "Consulter une station par son identifiant."
+    station_show_parser = station_subparsers.add_parser(
+        "show", help=station_show_help, description=station_show_help
+    )
+    station_show_parser.add_argument("station_id", type=_non_empty_text, metavar="ID")
+    station_show_parser.set_defaults(handler=_station_show)
+
     favorites_help = "Consulter et gérer les stations favorites."
     favorites_parser = subparsers.add_parser(
         "favorites", help=favorites_help, description=favorites_help
@@ -733,19 +721,33 @@ def main(argv: Sequence[str] | None = None) -> int:
     alerts_parser = subparsers.add_parser(
         "alerts", help=alerts_help, description=alerts_help
     )
-    alerts_parser.add_argument(
-        "--low-bikes",
-        type=_non_negative_int,
-        metavar="N",
-        help="Seuil inclusif de vélos disponibles (défaut : configuration).",
-    )
-    alerts_parser.add_argument(
-        "--low-docks",
-        type=_non_negative_int,
-        metavar="N",
-        help="Seuil inclusif de places libres (défaut : configuration).",
-    )
     alerts_parser.set_defaults(handler=_alerts)
+
+    dashboard_help = "Afficher le tableau de bord en temps réel."
+    dashboard_parser = subparsers.add_parser(
+        "dashboard", help=dashboard_help, description=dashboard_help
+    )
+    dashboard_parser.add_argument(
+        "--refresh",
+        type=_non_negative_int,
+        metavar="SECONDES",
+        help="Intervalle de rafraîchissement (60 s minimum).",
+    )
+    dashboard_parser.set_defaults(handler=_dashboard)
+
+    for parser_with_alerts in (alerts_parser, dashboard_parser):
+        parser_with_alerts.add_argument(
+            "--low-bikes",
+            type=_non_negative_int,
+            metavar="N",
+            help="Seuil inclusif de vélos disponibles (défaut : configuration).",
+        )
+        parser_with_alerts.add_argument(
+            "--low-docks",
+            type=_non_negative_int,
+            metavar="N",
+            help="Seuil inclusif de places libres (défaut : configuration).",
+        )
 
     for command_parser in (
         init_parser,
@@ -756,18 +758,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         status_parser,
         station_list_parser,
         station_search_parser,
+        station_show_parser,
         favorites_parser,
         favorites_add_parser,
         favorites_remove_parser,
         alerts_parser,
+        dashboard_parser,
     ):
         _add_network_options(command_parser)
-
-    commands = {
-        "dashboard": "Afficher le tableau de bord en temps réel.",
-    }
-    for name, description in commands.items():
-        subparsers.add_parser(name, help=description, description=description)
 
     args = parser.parse_args(argv)
     if args.command is None:
