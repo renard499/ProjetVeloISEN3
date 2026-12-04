@@ -151,6 +151,9 @@ def _optional_non_negative_int(value: object, name: str) -> int | None:
 
 
 def _boolean(value: object, name: str) -> bool:
-    if type(value) is not bool:
-        raise StationStatusError(f"{name} doit être un booléen.")
-    return value
+    if type(value) is bool:
+        return value
+    # Certains flux GBFS, dont Citi Bike, publient ces indicateurs avec 0 et 1.
+    if type(value) is int and value in (0, 1):
+        return bool(value)
+    raise StationStatusError(f"{name} doit être un booléen ou valoir 0 ou 1.")

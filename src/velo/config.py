@@ -1,5 +1,7 @@
 """Chargement, validation et écriture de la configuration YAML."""
 
+import re
+from collections.abc import Mapping
 from dataclasses import dataclass, replace
 from importlib.resources import files
 from pathlib import Path
@@ -19,6 +21,15 @@ class ConfigError(ValueError):
 
 
 @dataclass(frozen=True)
+class Network:
+    """Identifiant de stockage, nom et URL d’un réseau GBFS."""
+
+    identifier: str
+    name: str
+    gbfs_url: str
+
+
+@dataclass(frozen=True)
 class Config:
     """Réglages utilisés par les commandes Vélo."""
 
@@ -31,11 +42,37 @@ class Config:
     low_docks: int
     refresh_seconds: int
     log_level: str
+    network_id: str = "vlille"
+    networks: tuple[Network, ...] = ()
 
     @property
     def network_folder(self) -> Path:
-        """Retourner le dossier du réseau V’Lille."""
-        return self.data_folder / "vlille"
+        """Retourner le dossier du réseau sélectionné."""
+        return self.data_folder / self.network_id
+
+    @property
+    def available_networks(self) -> tuple[Network, ...]:
+        """Retourner aussi le réseau des configurations à un seul réseau."""
+        return self.networks or (
+            Network(self.network_id, self.network_name, self.gbfs_url),
+        )
+
+    def select_network(self, name: str | None) -> Config:
+        """Sélectionner un réseau sans modifier la configuration enregistrée."""
+        if name is None:
+            return self
+        identifier = network_id(name)
+        networks = self.available_networks
+        for network in networks:
+            if network.identifier == identifier:
+                return replace(
+                    self,
+                    network_id=identifier,
+                    network_name=network.name,
+                    gbfs_url=network.gbfs_url,
+                    networks=networks,
+                )
+        raise ConfigError(f"Réseau inconnu : {name}. Lancez velo network list.")
 
     def with_overrides(
         self, *, data_folder: Path | None, gbfs_url: str | None
@@ -66,8 +103,7 @@ def default_settings() -> Settings:
     return defaults
 
 
-def load_config(path: Path) -> Config:
-    """Lire un fichier utilisateur et compléter les réglages absents."""
+def _read_settings(path: Path) -> dict[str, object]:
     try:
         with path.open(encoding="utf-8") as stream:
             user_settings = yaml.safe_load(stream)
@@ -79,9 +115,15 @@ def load_config(path: Path) -> Config:
         raise ConfigError(f"YAML invalide dans {path}.") from error
 
     if user_settings is None:
-        user_settings = {}
+        return {}
     if not isinstance(user_settings, dict):
         raise ConfigError("config.yaml doit contenir des sections de réglages.")
+    return user_settings
+
+
+def load_config(path: Path) -> Config:
+    """Lire un fichier utilisateur et compléter les réglages absents."""
+    user_settings = _read_settings(path)
     settings = default_settings()
     for section, values in settings.items():
         if section in user_settings:
@@ -89,7 +131,54 @@ def load_config(path: Path) -> Config:
             if not isinstance(overrides, dict):
                 raise ConfigError(f"{section} doit contenir des réglages.")
             values.update(overrides)
-    return validate_config(settings, relative_to=path.parent)
+    config = validate_config(settings, relative_to=path.parent)
+    if "networks" not in user_settings:
+        return config
+
+    entries = user_settings["networks"]
+    if not isinstance(entries, dict) or not entries:
+        raise ConfigError("networks doit contenir au moins un réseau.")
+    networks: dict[str, Network] = {}
+    for key, entry in entries.items():
+        identifier = network_id(_text(key, "networks (identifiant)"))
+        if identifier in networks or not isinstance(entry, dict):
+            raise ConfigError(f"Réseau en double ou invalide dans networks : {key}.")
+        name = _text(entry.get("name", key), f"networks.{key}.name")
+        url = _gbfs_url(entry.get("gbfs_url"), f"networks.{key}.gbfs_url")
+        networks[identifier] = Network(identifier, name, url)
+    selected = _text(user_settings.get("default_network"), "default_network")
+    if network_id(selected) not in networks:
+        raise ConfigError(f"default_network désigne un réseau inconnu : {selected}.")
+    return replace(config, networks=tuple(networks.values())).select_network(selected)
+
+
+def network_id(name: str) -> str:
+    """Valider un identifiant utilisable comme dossier sous Windows et Linux."""
+    identifier = name.lower()
+    if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,62}", identifier, flags=re.ASCII):
+        raise ConfigError(
+            "Identifiant réseau invalide. Utilisez des lettres ASCII, chiffres, tirets ou underscores."
+        )
+    if re.fullmatch(r"con|prn|aux|nul|com[1-9]|lpt[1-9]", identifier):
+        raise ConfigError(f"Identifiant réseau réservé : {identifier}.")
+    return identifier
+
+
+def make_network(name: str, url: str) -> Network:
+    """Créer un réseau à partir des arguments de la commande network add."""
+    return Network(network_id(name), name, _gbfs_url(url))
+
+
+def save_networks(path: Path, networks: tuple[Network, ...], default: str) -> None:
+    """Enregistrer les réseaux en préservant les autres réglages utilisateur."""
+    settings = _read_settings(path)
+    settings.pop("network", None)
+    settings["default_network"] = default
+    settings["networks"] = {
+        network.identifier: {"name": network.name, "gbfs_url": network.gbfs_url}
+        for network in networks
+    }
+    write_config(path, settings, force=True)
 
 
 def _text(value: object, name: str) -> str:
@@ -104,8 +193,8 @@ def _integer(value: object, name: str, minimum: int) -> int:
     return value
 
 
-def _gbfs_url(value: object) -> str:
-    url = _text(value, "network.gbfs_url")
+def _gbfs_url(value: object, field: str = "network.gbfs_url") -> str:
+    url = _text(value, field)
     try:
         parsed_url = urlsplit(url)
         _ = parsed_url.port  # Vérifie aussi les ports invalides.
@@ -117,7 +206,7 @@ def _gbfs_url(value: object) -> str:
             return url
     except ValueError:
         pass
-    raise ConfigError("network.gbfs_url doit être une URL HTTP ou HTTPS valide.")
+    raise ConfigError(f"{field} doit être une URL HTTP ou HTTPS valide.")
 
 
 def validate_config(settings: Settings, *, relative_to: Path) -> Config:
@@ -151,7 +240,7 @@ def validate_config(settings: Settings, *, relative_to: Path) -> Config:
     )
 
 
-def write_config(path: Path, settings: Settings, *, force: bool) -> None:
+def write_config(path: Path, settings: Mapping[str, object], *, force: bool) -> None:
     """Écrire les réglages, en remplaçant le fichier si demandé."""
     content = yaml.safe_dump(settings, allow_unicode=True, sort_keys=False)
     path.parent.mkdir(parents=True, exist_ok=True)

@@ -10,7 +10,14 @@ from datetime import date, datetime, timedelta
 from pathlib import Path
 
 from velo.collect import PARIS, run_collection
-from velo.config import LOG_LEVELS, Config, ConfigError, config_path, load_config
+from velo.config import (
+    LOG_LEVELS,
+    Config,
+    ConfigError,
+    config_path,
+    load_config,
+    network_id,
+)
 from velo.favorites_store import (
     FavoritesError,
     add_favorite,
@@ -28,11 +35,11 @@ from velo.gbfs import (
 from velo.history import (
     Period,
     detect_periods,
-    get_history_folder,
     read_history,
 )
 from velo.initialize import initialize
 from velo.journal import command_log
+from velo.networks import change_network, register_network
 from velo.query import (
     GROUP_BY_CHOICES,
     METRICS,
@@ -55,6 +62,7 @@ from velo.realtime import (
     state_label,
     summary_lines,
 )
+from velo.visualizations import MAP_METRICS, query_plot, station_geojson
 
 logger = logging.getLogger(__name__)
 
@@ -63,7 +71,11 @@ def _init(args: argparse.Namespace) -> int:
     path = config_path()
     try:
         config, written = initialize(
-            path, force=args.force, data_folder=args.data_folder, gbfs_url=args.gbfs_url
+            path,
+            force=args.force,
+            data_folder=args.data_folder,
+            gbfs_url=args.gbfs_url,
+            network=args.network,
         )
     except ConfigError as error:
         print(f"Erreur : {error}", file=sys.stderr)
@@ -86,25 +98,68 @@ def _init(args: argparse.Namespace) -> int:
 
 
 def _network_config(args: argparse.Namespace) -> Config:
-    return load_config(config_path()).with_overrides(
-        data_folder=args.data_folder, gbfs_url=args.gbfs_url
+    return (
+        load_config(config_path())
+        .select_network(args.network)
+        .with_overrides(data_folder=args.data_folder, gbfs_url=args.gbfs_url)
     )
 
 
 def _refresh(args: argparse.Namespace) -> int:
-    config = _network_config(args)
-    with command_log(config.data_folder, args.log_level or config.log_level):
-        logger.debug("Mise à jour de %s.", config.network_name)
-        try:
-            updated_at, station_count = refresh_metadata(
-                config.gbfs_url, config.network_folder
+    config = load_config(config_path())
+    names = args.network
+    if names is None:
+        names = (
+            [config.network_id]
+            if args.gbfs_url
+            else [network.identifier for network in config.available_networks]
+        )
+    names = list(dict.fromkeys(network_id(name) for name in names))
+    if args.gbfs_url and len(names) != 1:
+        raise ConfigError("--gbfs-url s’applique à un seul réseau à la fois.")
+    targets = [
+        config.select_network(name).with_overrides(
+            data_folder=args.data_folder, gbfs_url=args.gbfs_url
+        )
+        for name in names
+    ]
+    failed = False
+    with command_log(targets[0].data_folder, args.log_level or config.log_level):
+        for target in targets:
+            logger.debug("Mise à jour de %s.", target.network_name)
+            try:
+                updated_at, station_count = refresh_metadata(
+                    target.gbfs_url, target.network_folder
+                )
+            except (GBFSError, OSError) as error:
+                logger.error("Erreur pour %s : %s", target.network_name, error)
+                failed = True
+                continue
+            print(
+                f"{target.network_name} : {station_count} stations mises à jour le {updated_at:%d/%m/%Y à %H:%M}."
             )
-        except (GBFSError, OSError) as error:
-            logger.error("Erreur : %s", error)
-            return 1
-    print(
-        f"{config.network_name} : {station_count} stations mises à jour le {updated_at:%d/%m/%Y à %H:%M}."
-    )
+    return int(failed)
+
+
+def _manage_network(args: argparse.Namespace) -> int:
+    path = config_path()
+    if args.network_command == "list":
+        config = load_config(path)
+        for network in config.available_networks:
+            marker = "*" if network.identifier == config.network_id else " "
+            print(
+                f"{marker} {network.identifier} | {network.name} | {network.gbfs_url}"
+            )
+    elif args.network_command == "add":
+        count = register_network(path, args.name, args.url)
+        print(f"Réseau {network_id(args.name)} ajouté ({count} stations).")
+    else:
+        remove = args.network_command == "remove"
+        selected = change_network(path, args.name, remove=remove)
+        if remove:
+            print(f"Réseau {selected} retiré. Ses fichiers locaux sont conservés.")
+        else:
+            print(f"Réseau par défaut : {selected}.")
     return 0
 
 
@@ -349,7 +404,7 @@ def _history(args: argparse.Namespace) -> int:
         raise ConfigError("--from doit être antérieure ou égale à --to.")
     config = _network_config(args)
     with command_log(config.data_folder, args.log_level or config.log_level):
-        releves = read_history(get_history_folder(config.data_folder))
+        releves = read_history(config.network_folder / "history")
     periods = detect_periods(releves)
     if not periods:
         print("Historique vide. Lancez `velo collect` pour enregistrer des relevés.")
@@ -390,7 +445,7 @@ def _query(args: argparse.Namespace) -> int:
     )
     config = _network_config(args)
     with command_log(config.data_folder, args.log_level or config.log_level):
-        all_releves = read_history(get_history_folder(config.data_folder))
+        all_releves = read_history(config.network_folder / "history")
         if not all_releves:
             print(
                 "Erreur : historique vide. Lancez `velo collect` pour enregistrer des relevés.",
@@ -417,8 +472,13 @@ def _query(args: argparse.Namespace) -> int:
                 interruptions,
                 plural_i,
             )
+        rows = run_query(selected, metrics, group_by=args.group_by, top=args.top)
+        if args.plot and len(rows) < 2:
+            logger.warning(
+                "Avertissement : le graphique requiert au moins deux groupes. "
+                "Utilisez --by et laissez au moins deux résultats."
+            )
 
-    rows = run_query(selected, metrics, group_by=args.group_by, top=args.top)
     station_names = (
         _station_names(config)
         if filters.station is not None or args.group_by == "station"
@@ -432,6 +492,9 @@ def _query(args: argparse.Namespace) -> int:
             f"{filters.station} ({name})" if name is not None else filters.station
         )
         print(f"Station : {station_label}")
+    if args.plot and len(rows) >= 2:
+        print(query_plot(rows, metrics, station_names))
+        return 0
     if args.group_by is None:
         for metric in metrics:
             print(f"{metric} : {format_metric_value(metric, rows[0].metrics[metric])}")
@@ -447,6 +510,40 @@ def _query(args: argparse.Namespace) -> int:
                 for metric in metrics
             )
             print(f"{label} : {values}")
+    return 0
+
+
+def _map(args: argparse.Namespace) -> int:
+    config = _network_config(args)
+    with command_log(config.data_folder, args.log_level or config.log_level):
+        if args.metric in METRICS:
+            releves = read_history(config.network_folder / "history")
+            if not releves:
+                raise ConfigError(
+                    "Historique vide. Lancez velo collect avant cet export."
+                )
+            stations = load_stations(config.network_folder)
+            rows = run_query(releves, (args.metric,), group_by="station")
+            values = {str(row.key): row.metrics[args.metric] for row in rows}
+        else:
+            stations = fetch_station_information(config.gbfs_url)
+            feed = fetch_station_status(config.gbfs_url)
+            values = {
+                station.station_id: station.bikes
+                if args.metric == "bikes"
+                else station.docks
+                for station in feed.stations
+            }
+    content = station_geojson(stations, values, args.metric)
+    if args.output is None:
+        print(content)
+    else:
+        try:
+            with args.output.open("x", encoding="utf-8", newline="\n") as stream:
+                stream.write(content + "\n")
+        except FileExistsError as error:
+            raise ConfigError(f"Le fichier {args.output} existe déjà.") from error
+        print(f"Carte exportée dans {args.output}.")
     return 0
 
 
@@ -519,7 +616,17 @@ def _until(value: str) -> datetime:
     )
 
 
-def _add_network_options(parser: argparse.ArgumentParser) -> None:
+def _add_network_options(
+    parser: argparse.ArgumentParser, *, multiple: bool = False
+) -> None:
+    parser.add_argument(
+        "--network",
+        metavar="NOM",
+        nargs="+" if multiple else None,
+        help="Réseaux à actualiser (défaut : tous)."
+        if multiple
+        else "Réseau utilisé pour cette exécution.",
+    )
     parser.add_argument(
         "--data-folder",
         type=Path,
@@ -678,6 +785,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         metavar="N",
         help="Limiter le classement aux N premiers résultats.",
     )
+    query_parser.add_argument(
+        "--plot",
+        action="store_true",
+        help="Tracer les groupes sous forme de barres dans le terminal.",
+    )
     query_parser.set_defaults(handler=_query)
 
     status_help = "Résumer l’état actuel du réseau."
@@ -758,6 +870,41 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     dashboard_parser.set_defaults(handler=_dashboard)
 
+    network_parser = subparsers.add_parser("network", help="Gérer les réseaux GBFS.")
+    network_commands = network_parser.add_subparsers(
+        dest="network_command", required=True
+    )
+    network_commands.add_parser(
+        "list", help="Lister les réseaux et indiquer le réseau par défaut."
+    )
+    network_add = network_commands.add_parser("add", help="Ajouter un réseau GBFS.")
+    network_add.add_argument("name", metavar="NOM")
+    network_add.add_argument("url", metavar="URL")
+    network_remove = network_commands.add_parser(
+        "remove", help="Retirer un réseau du registre."
+    )
+    network_remove.add_argument("name", metavar="NOM")
+    network_default = network_commands.add_parser(
+        "default", help="Choisir le réseau par défaut."
+    )
+    network_default.add_argument("name", metavar="NOM")
+    network_parser.set_defaults(handler=_manage_network)
+
+    map_parser = subparsers.add_parser("map", help="Exporter les stations en GeoJSON.")
+    map_parser.add_argument(
+        "--metric",
+        choices=MAP_METRICS,
+        default="bikes",
+        help="Métrique utilisée pour colorer les stations (défaut : bikes).",
+    )
+    map_parser.add_argument(
+        "--output",
+        type=Path,
+        metavar="FICHIER",
+        help="Écrire dans un nouveau fichier au lieu du terminal.",
+    )
+    map_parser.set_defaults(handler=_map)
+
     for parser_with_alerts in (alerts_parser, dashboard_parser):
         parser_with_alerts.add_argument(
             "--low-bikes",
@@ -774,7 +921,6 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     for command_parser in (
         init_parser,
-        refresh_parser,
         collect_parser,
         history_parser,
         query_parser,
@@ -787,8 +933,10 @@ def main(argv: Sequence[str] | None = None) -> int:
         favorites_remove_parser,
         alerts_parser,
         dashboard_parser,
+        map_parser,
     ):
         _add_network_options(command_parser)
+    _add_network_options(refresh_parser, multiple=True)
 
     args = parser.parse_args(argv)
     if args.command is None:
