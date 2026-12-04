@@ -180,3 +180,138 @@ def test_station_search_reports_no_matches(
     assert main(["station", "search", "inconnu"]) == 0
 
     assert "Aucune station ne correspond à 'inconnu'." in capsys.readouterr().out
+
+
+def test_favorites_explains_how_to_add_first_favorite(
+    realtime: tuple[Path, dict], capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["favorites"]) == 0
+
+    assert "velo favorites add <id>" in capsys.readouterr().out
+
+
+def test_favorites_add_list_and_remove(
+    realtime: tuple[Path, dict], capsys: pytest.CaptureFixture[str]
+) -> None:
+    data, _ = realtime
+
+    assert main(["favorites", "add", "1"]) == 0
+    assert "ajoutée" in capsys.readouterr().out
+    assert (data / "vlille" / "favorites.json").read_text(
+        encoding="utf-8"
+    ).strip() == '["1"]'
+
+    assert main(["favorites"]) == 0
+    output = capsys.readouterr().out
+    assert "1 Gare Lille Flandres 3 7 En service" in output
+
+    assert main(["favorites", "remove", "1"]) == 0
+    assert "retirée" in capsys.readouterr().out
+    assert main(["favorites"]) == 0
+    assert "Aucun favori" in capsys.readouterr().out
+
+
+def test_favorites_rejects_unknown_and_duplicate_stations(
+    realtime: tuple[Path, dict], capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["favorites", "add", "999"]) == 1
+    assert "n'existe pas" in capsys.readouterr().err
+
+    assert main(["favorites", "add", "1"]) == 0
+    capsys.readouterr()
+    assert main(["favorites", "add", "1"]) == 1
+    assert "déjà en favori" in capsys.readouterr().err
+
+
+def test_favorites_rejects_removing_station_not_in_list(
+    realtime: tuple[Path, dict], capsys: pytest.CaptureFixture[str]
+) -> None:
+    assert main(["favorites", "remove", "1"]) == 1
+
+    assert "n'est pas dans les favoris" in capsys.readouterr().err
+
+
+def test_favorites_maximum_is_ten(
+    realtime: tuple[Path, dict], capsys: pytest.CaptureFixture[str]
+) -> None:
+    data, responses = realtime
+    station_rows = responses[STATIONS_URL]["data"]["stations"]
+    station_rows.extend(
+        {
+            "station_id": str(index),
+            "name": f"Station {index}",
+            "lat": 50.6,
+            "lon": 3.1,
+        }
+        for index in range(3, 12)
+    )
+    (data / "vlille").mkdir(parents=True)
+    (data / "vlille" / "favorites.json").write_text(
+        __import__("json").dumps([str(index) for index in range(1, 11)]),
+        encoding="utf-8",
+    )
+
+    assert main(["favorites", "add", "11"]) == 1
+
+    assert "déjà 10 favoris" in capsys.readouterr().err
+
+
+def test_alerts_use_inclusive_thresholds_and_exclude_out_of_service(
+    realtime: tuple[Path, dict], capsys: pytest.CaptureFixture[str]
+) -> None:
+    _, responses = realtime
+    responses[STATUS_URL]["data"]["stations"].extend(
+        [
+            {
+                "station_id": "3",
+                "num_bikes_available": 2,
+                "num_docks_available": 2,
+                "is_installed": True,
+                "is_renting": True,
+                "is_returning": True,
+            },
+            {
+                "station_id": "4",
+                "num_bikes_available": 5,
+                "num_docks_available": 2,
+                "is_installed": True,
+                "is_renting": True,
+                "is_returning": True,
+            },
+        ]
+    )
+    responses[STATIONS_URL]["data"]["stations"].extend(
+        [
+            {"station_id": "3", "name": "Bourse", "lat": 50.6, "lon": 3.1},
+            {"station_id": "4", "name": "République", "lat": 50.6, "lon": 3.1},
+        ]
+    )
+
+    assert main(["alerts", "--low-bikes", "3", "--low-docks", "2"]) == 0
+
+    output = capsys.readouterr().out
+    assert "Hors service (1)" in output
+    assert "  2 Vauban" in output
+    assert "Vides ou presque (2)" in output
+    assert "1 Gare Lille Flandres (3 vélos)" in output
+    assert "3 Bourse (2 vélos)" in output
+    assert "Pleines ou presque (2)" in output
+    assert "3 Bourse (2 places)" in output
+    assert "4 République (2 places)" in output
+    assert "2 Vauban (0 vélos)" not in output
+
+
+def test_alerts_report_when_no_stations_match_thresholds(
+    realtime: tuple[Path, dict], capsys: pytest.CaptureFixture[str]
+) -> None:
+    _, responses = realtime
+    station = responses[STATUS_URL]["data"]["stations"][1]
+    station["is_installed"] = True
+    station["is_renting"] = True
+    station["is_returning"] = True
+    station["num_bikes_available"] = 5
+    station["num_docks_available"] = 5
+
+    assert main(["alerts", "--low-bikes", "0", "--low-docks", "0"]) == 0
+
+    assert "Aucune alerte." in capsys.readouterr().out
