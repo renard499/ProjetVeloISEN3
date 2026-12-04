@@ -4,8 +4,10 @@ import csv
 import logging
 import re
 from collections import defaultdict
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from itertools import pairwise
 from pathlib import Path
 
 logger = logging.getLogger(__name__)
@@ -290,7 +292,7 @@ def read_history(history_dir: Path) -> list[Releve]:
 
 
 def detect_periods(
-    releves: list[Releve], max_gap: timedelta = DEFAULT_PERIOD_GAP
+    releves: Sequence[Releve], max_gap: timedelta = DEFAULT_PERIOD_GAP
 ) -> list[Period]:
     """Regrouper les relevés en périodes numérotées selon l’écart maximal."""
     if not releves:
@@ -307,4 +309,19 @@ def detect_periods(
     return [
         Period(number=idx, releves=tuple(group))
         for idx, group in enumerate(groups, start=1)
+    ]
+
+
+def detect_interruptions(
+    releves: Sequence[Releve], max_gap: timedelta = DEFAULT_PERIOD_GAP
+) -> list[tuple[datetime, datetime]]:
+    """Retourner les coupures entre relevés séparés de plus de ``max_gap``."""
+    if len(releves) < 2:
+        return []
+
+    ordered = sorted(releves, key=lambda r: r.timestamp)
+    return [
+        (previous.timestamp, current.timestamp)
+        for previous, current in pairwise(ordered)
+        if current.timestamp - previous.timestamp > max_gap
     ]

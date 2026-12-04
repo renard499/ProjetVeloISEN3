@@ -25,7 +25,13 @@ from velo.gbfs import (
     metadata_stale,
     refresh_metadata,
 )
-from velo.history import detect_periods, get_history_folder, read_history
+from velo.history import (
+    Period,
+    detect_interruptions,
+    detect_periods,
+    get_history_folder,
+    read_history,
+)
 from velo.initialize import initialize
 from velo.journal import command_log
 from velo.query import (
@@ -347,6 +353,15 @@ def _format_duration(delta: timedelta) -> str:
     return f"{seconds}s"
 
 
+def _format_period(period: Period) -> str:
+    plural = "s" if period.count > 1 else ""
+    return (
+        f"Période {period.number} : {period.start:%d/%m/%Y %H:%M:%S} -> "
+        f"{period.end:%d/%m/%Y %H:%M:%S} | durée : {_format_duration(period.duration)} | "
+        f"{period.count} relevé{plural}"
+    )
+
+
 def _history(args: argparse.Namespace) -> int:
     if args.date_from and args.date_to and args.date_from > args.date_to:
         raise ConfigError("--from doit être antérieure ou égale à --to.")
@@ -367,12 +382,7 @@ def _history(args: argparse.Namespace) -> int:
         print("Aucune période pour les dates demandées.")
         return 0
     for period in filtered:
-        plural = "s" if period.count > 1 else ""
-        print(
-            f"Période {period.number} : {period.start:%d/%m/%Y %H:%M:%S} -> "
-            f"{period.end:%d/%m/%Y %H:%M:%S} | durée : {_format_duration(period.duration)} | "
-            f"{period.count} relevé{plural}"
-        )
+        print(_format_period(period))
     return 0
 
 
@@ -399,20 +409,33 @@ def _query(args: argparse.Namespace) -> int:
     config = _network_config(args)
     with command_log(config.data_folder, args.log_level or config.log_level):
         all_releves = read_history(get_history_folder(config.data_folder))
-    if not all_releves:
-        print(
-            "Erreur : historique vide. Lancez `velo collect` pour enregistrer des relevés.",
-            file=sys.stderr,
-        )
-        return 1
-    periods = detect_periods(all_releves)
-    selected = filter_releves(all_releves, filters, periods=periods)
-    if not selected:
-        print(
-            "Erreur : aucun relevé ne correspond aux critères demandés.",
-            file=sys.stderr,
-        )
-        return 1
+        if not all_releves:
+            print(
+                "Erreur : historique vide. Lancez `velo collect` pour enregistrer des relevés.",
+                file=sys.stderr,
+            )
+            return 1
+        periods = detect_periods(all_releves)
+        selected = filter_releves(all_releves, filters, periods=periods)
+        if not selected:
+            print(
+                "Erreur : aucun relevé ne correspond aux critères demandés.",
+                file=sys.stderr,
+            )
+            print("Périodes disponibles :", file=sys.stderr)
+            for period in periods:
+                print(f"  {_format_period(period)}", file=sys.stderr)
+            return 1
+
+        interruptions = detect_interruptions(selected)
+        if interruptions:
+            plural_i = "s" if len(interruptions) > 1 else ""
+            logger.warning(
+                "Avertissement : la sélection comporte %d interruption%s (%d périodes continues).",
+                len(interruptions),
+                plural_i,
+                len(interruptions) + 1,
+            )
 
     rows = run_query(selected, metrics, group_by=args.group_by, top=args.top)
     station_names = (
