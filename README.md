@@ -99,13 +99,39 @@ uv run velo query --days weekdays --hours 7-9 --metric empty_rate avg_docks --by
 
 ## Fonctionnalités avancées proposées
 
-L’énoncé accorde un bonus lorsque le socle obligatoire est complet et que les extensions réalisées sont testées et documentées. Les 11 extensions ci-dessous restent à implémenter.
+L’énoncé accorde un bonus lorsque le socle obligatoire est complet et que les extensions réalisées sont testées et documentées. Trois extensions sont disponibles, puis le tableau liste les autres propositions.
+
+### Plusieurs réseaux GBFS
+
+```powershell
+uv run velo network list
+uv run velo network add campus "URL_GBFS_DU_RESEAU"
+uv run velo network default campus
+uv run velo status --network vlille
+uv run velo refresh --network vlille campus
+uv run velo network default vlille
+uv run velo network remove campus
+```
+
+Remplacez `URL_GBFS_DU_RESEAU` par l’adresse du flux de découverte GBFS 2.x. L’ajout télécharge les métadonnées du réseau. Chaque réseau a son propre dossier pour le cache, les favoris et les relevés. V’Lille conserve son dossier `vlille`. Les horaires des commandes restent exprimés en heure de Paris.
+
+L’option `--network NOM` remplace le réseau par défaut pour une commande. Sans cette option, `velo refresh` actualise tous les réseaux configurés. Si une URL temporaire est fournie avec `--gbfs-url`, `refresh` vise un seul réseau. Pour retirer le réseau par défaut, choisissez d’abord un autre réseau. Le retrait conserve les fichiers locaux. Un identifiant dont le dossier contient des relevés ou des favoris reste réservé pour protéger ces données.
+
+### Graphiques et carte
+
+```powershell
+uv run velo query --metric avg_bikes empty_rate --by station --top 5 --plot
+uv run velo map --network vlille --metric docks --output stations.geojson
+uv run velo map --network vlille --metric empty_rate --output taux-de-vide.geojson
+```
+
+- `query --plot` trace des barres dans le terminal, avec une échelle par métrique. Si la requête renvoie moins de deux groupes, elle affiche un avertissement et conserve ses résultats sous forme de texte.
+- `velo map` produit du GeoJSON. `bikes` et `docks` utilisent les disponibilités en direct. `avg_bikes`, `avg_docks`, `empty_rate` et `full_rate` utilisent l’historique et les coordonnées du cache du réseau. La propriété `marker-color` représente la valeur, du rouge pour les valeurs basses au bleu pour les plus hautes. Le gris indique une valeur absente. Sans `--output`, le GeoJSON est envoyé à la sortie standard.
+
+### Extensions restantes
 
 | Fonctionnalité | Difficulté | Comportement attendu |
 |---|---|---|
-| Plusieurs réseaux GBFS | Intermédiaire | Choisir le réseau par défaut, proposer `--network` sur les commandes et conserver les favoris et l’historique séparément pour chaque réseau. |
-| Graphiques | Intermédiaire | Ajouter `velo query --plot` pour tracer les résultats. Afficher un avertissement si les résultats ne se prêtent pas à un graphique. |
-| Carte | Intermédiaire | Exporter les stations en GeoJSON ou produire une carte HTML où leur couleur représente une métrique. |
 | Station la plus proche | Intermédiaire | Géocoder une adresse avec une API et indiquer les stations les plus proches. |
 | Requêtes multi-réseaux | Avancé | Appliquer une même requête à plusieurs réseaux et comparer les résultats. |
 | Tableau de bord multi-réseaux | Avancé | Afficher plusieurs réseaux en parallèle. |
@@ -114,8 +140,6 @@ L’énoncé accorde un bonus lorsque le socle obligatoire est complet et que le
 | Plusieurs versions de GBFS | Avancé | Prendre en charge des réseaux qui publient aussi leurs flux en GBFS 1.x ou 3.0. |
 | Service web | Avancé | Rendre les requêtes accessibles par une API web, par exemple avec FastAPI. |
 | Interface graphique | Avancé | Proposer une interface graphique pour utiliser l’outil. |
-
-Pour le bonus multi-réseaux, l’énoncé propose `velo network list`, `velo network add NOM URL`, `velo network remove NOM` et `velo network default NOM`. L’ajout d’un réseau récupèrerait ses trois fichiers de métadonnées. `velo refresh --network NOM` permettrait de sélectionner les réseaux à actualiser. Sans sélection, cette variante actualiserait tous les réseaux configurés.
 
 ## Convention des messages de commit
 
