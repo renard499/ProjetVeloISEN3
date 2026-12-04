@@ -11,6 +11,12 @@ from pathlib import Path
 
 from velo.collect import PARIS, run_collection
 from velo.config import LOG_LEVELS, Config, ConfigError, config_path, load_config
+from velo.favorites_store import (
+    FavoritesError,
+    add_favorite,
+    load_favorites,
+    remove_favorite,
+)
 from velo.gbfs import (
     GBFSError,
     fetch_station_information,
@@ -34,7 +40,7 @@ from velo.query import (
     resolve_time_bounds,
     run_query,
 )
-from velo.station_status import summarize
+from velo.station_status import StationStatusFeed, summarize
 
 logger = logging.getLogger(__name__)
 
@@ -207,6 +213,129 @@ def _station_search(args: argparse.Namespace) -> int:
     return 0
 
 
+def _station_status_by_id(config: Config) -> tuple[dict[str, str], StationStatusFeed]:
+    stations = fetch_station_information(config.gbfs_url)
+    feed = fetch_station_status(config.gbfs_url)
+    return ({station.station_id: station.name for station in stations}, feed)
+
+
+def _favorites(args: argparse.Namespace) -> int:
+    config = _network_config(args)
+    with command_log(config.data_folder, args.log_level or config.log_level):
+        try:
+            favorites = load_favorites(config.network_folder)
+        except FavoritesError as error:
+            logger.error("Erreur : %s", error)
+            return 1
+        if not favorites:
+            print("Aucun favori. Ajoutez une station avec `velo favorites add <id>`.")
+            return 0
+        try:
+            names, feed = _station_status_by_id(config)
+        except GBFSError as error:
+            logger.error("Erreur : %s", error)
+            return 1
+
+    status_by_id = {station.station_id: station for station in feed.stations}
+    print("ID Station Vélos Places État")
+    for station_id in favorites:
+        name = names.get(station_id, station_id)
+        status = status_by_id.get(station_id)
+        if status is None:
+            print(f"{station_id} {name} données indisponibles")
+            continue
+        if not status.is_in_service:
+            state = "Hors service"
+        elif status.bikes == 0:
+            state = "Vide"
+        elif status.docks == 0:
+            state = "Pleine"
+        else:
+            state = "En service"
+        print(f"{station_id} {name} {status.bikes} {status.docks} {state}")
+    return 0
+
+
+def _favorite_add(args: argparse.Namespace) -> int:
+    config = _network_config(args)
+    with command_log(config.data_folder, args.log_level or config.log_level):
+        try:
+            stations = fetch_station_information(config.gbfs_url)
+            if args.station_id not in {station.station_id for station in stations}:
+                raise FavoritesError(f"La station {args.station_id} n'existe pas.")
+            add_favorite(config.network_folder, args.station_id)
+        except (FavoritesError, GBFSError, OSError) as error:
+            logger.error("Erreur : %s", error)
+            return 1
+    print(f"Station {args.station_id} ajoutée aux favoris.")
+    return 0
+
+
+def _favorite_remove(args: argparse.Namespace) -> int:
+    config = _network_config(args)
+    with command_log(config.data_folder, args.log_level or config.log_level):
+        try:
+            remove_favorite(config.network_folder, args.station_id)
+        except (FavoritesError, OSError) as error:
+            logger.error("Erreur : %s", error)
+            return 1
+    print(f"Station {args.station_id} retirée des favoris.")
+    return 0
+
+
+def _alerts(args: argparse.Namespace) -> int:
+    config = _network_config(args)
+    low_bikes = config.low_bikes if args.low_bikes is None else args.low_bikes
+    low_docks = config.low_docks if args.low_docks is None else args.low_docks
+    with command_log(config.data_folder, args.log_level or config.log_level):
+        try:
+            names, feed = _station_status_by_id(config)
+        except GBFSError as error:
+            logger.error("Erreur : %s", error)
+            return 1
+
+    out_of_service: list[tuple[str, str]] = []
+    low_bike_stations: list[tuple[str, str, int]] = []
+    low_dock_stations: list[tuple[str, str, int]] = []
+    for station in feed.stations:
+        station_name = names.get(station.station_id, station.station_id)
+        if not station.is_in_service:
+            out_of_service.append((station.station_id, station_name))
+            continue
+        if station.bikes <= low_bikes:
+            low_bike_stations.append(
+                (station.station_id, station_name, station.bikes)
+            )
+        if station.docks <= low_docks:
+            low_dock_stations.append(
+                (station.station_id, station_name, station.docks)
+            )
+
+    updated_at = datetime.fromtimestamp(feed.last_updated, tz=PARIS)
+    print(f"{config.network_name} - alertes du {updated_at:%d/%m/%Y à %H:%M}")
+    _print_alert_group("Hors service", out_of_service)
+    _print_alert_group("Vides ou presque", low_bike_stations, "vélos")
+    _print_alert_group("Pleines ou presque", low_dock_stations, "places")
+    if not (out_of_service or low_bike_stations or low_dock_stations):
+        print("Aucune alerte.")
+    return 0
+
+
+def _print_alert_group(
+    title: str,
+    stations: list[tuple[str, str]] | list[tuple[str, str, int]],
+    unit: str | None = None,
+) -> None:
+    print(f"{title} ({len(stations)})")
+    for station in stations:
+        if unit is None:
+            station_id, name = station
+            print(f"  {station_id} {name}")
+        else:
+            station_id, name, count = station
+            print(f"  {station_id} {name} ({count} {unit})")
+
+
 def _format_duration(delta: timedelta) -> str:
     total_seconds = int(delta.total_seconds())
     hours, remainder = divmod(total_seconds, 3600)
@@ -334,6 +463,18 @@ def _positive_int(value: str) -> int:
     if number < 1:
         raise argparse.ArgumentTypeError(
             "entier positif supérieur ou égal à 1 attendu."
+        )
+    return number
+
+
+def _non_negative_int(value: str) -> int:
+    try:
+        number = int(value)
+    except ValueError:
+        number = -1
+    if number < 0:
+        raise argparse.ArgumentTypeError(
+            "entier positif ou nul attendu."
         )
     return number
 
@@ -569,6 +710,43 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     station_search_parser.set_defaults(handler=_station_search)
 
+    favorites_help = "Consulter et gérer les stations favorites."
+    favorites_parser = subparsers.add_parser(
+        "favorites", help=favorites_help, description=favorites_help
+    )
+    favorites_parser.set_defaults(handler=_favorites)
+    favorites_subparsers = favorites_parser.add_subparsers(
+        dest="favorites_command", title="commandes favorites"
+    )
+    favorites_add_parser = favorites_subparsers.add_parser(
+        "add", help="Ajouter une station favorite."
+    )
+    favorites_add_parser.add_argument("station_id", metavar="ID")
+    favorites_add_parser.set_defaults(handler=_favorite_add)
+    favorites_remove_parser = favorites_subparsers.add_parser(
+        "remove", help="Retirer une station des favoris."
+    )
+    favorites_remove_parser.add_argument("station_id", metavar="ID")
+    favorites_remove_parser.set_defaults(handler=_favorite_remove)
+
+    alerts_help = "Lister les stations qui nécessitent une attention."
+    alerts_parser = subparsers.add_parser(
+        "alerts", help=alerts_help, description=alerts_help
+    )
+    alerts_parser.add_argument(
+        "--low-bikes",
+        type=_non_negative_int,
+        metavar="N",
+        help="Seuil inclusif de vélos disponibles (défaut : configuration).",
+    )
+    alerts_parser.add_argument(
+        "--low-docks",
+        type=_non_negative_int,
+        metavar="N",
+        help="Seuil inclusif de places libres (défaut : configuration).",
+    )
+    alerts_parser.set_defaults(handler=_alerts)
+
     for command_parser in (
         init_parser,
         refresh_parser,
@@ -578,12 +756,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         status_parser,
         station_list_parser,
         station_search_parser,
+        favorites_parser,
+        favorites_add_parser,
+        favorites_remove_parser,
+        alerts_parser,
     ):
         _add_network_options(command_parser)
 
     commands = {
-        "favorites": "Consulter et gérer les stations favorites.",
-        "alerts": "Lister les alertes du réseau.",
         "dashboard": "Afficher le tableau de bord en temps réel.",
     }
     for name, description in commands.items():
@@ -596,7 +776,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     if hasattr(args, "handler"):
         try:
             return args.handler(args)
-        except (GBFSError, ConfigError, OSError, RuntimeError) as error:
+        except (
+            FavoritesError,
+            GBFSError,
+            ConfigError,
+            OSError,
+            RuntimeError,
+        ) as error:
             print(f"Erreur : {error}", file=sys.stderr)
             return 1
     if args.command == "station":
