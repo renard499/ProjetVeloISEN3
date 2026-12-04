@@ -3,11 +3,18 @@ import re
 from collections import defaultdict
 from collections.abc import Sequence
 from dataclasses import dataclass
-from datetime import date, datetime, time
+from datetime import UTC, date, datetime, time, timedelta
 from zoneinfo import ZoneInfo
 
 from velo.config import ConfigError
-from velo.history import Period, Releve, StationRecord, detect_periods
+from velo.history import (
+    DEFAULT_PERIOD_GAP,
+    Period,
+    Releve,
+    StationRecord,
+    detect_interruptions,
+    detect_periods,
+)
 
 PARIS = ZoneInfo("Europe/Paris")
 
@@ -208,6 +215,48 @@ def filter_releves(
         elif releve.stations:
             result.append(releve)
     return result
+
+
+def count_query_interruptions(releves: Sequence[Releve], filters: QueryFilters) -> int:
+    """Compter les coupures qui dépassent le seuil dans les créneaux demandés."""
+    gaps = detect_interruptions(releves)
+    if filters.days is None and filters.hours is None:
+        return len(gaps)
+
+    return sum(
+        _gap_in_requested_windows(start, end, filters) for start, end in gaps
+    )
+
+
+def _gap_in_requested_windows(
+    start: datetime, end: datetime, filters: QueryFilters
+) -> bool:
+    first_day = start.astimezone(PARIS).date().toordinal()
+    last_day = end.astimezone(PARIS).date().toordinal()
+    start, end = start.astimezone(UTC), end.astimezone(UTC)
+    first_hour, last_hour = filters.hours or (0, 24)
+    segment_start = last_end = start
+    for ordinal in range(first_day, last_day + 1):
+        day = date.fromordinal(ordinal)
+        if filters.days is not None and day.weekday() not in filters.days:
+            continue
+        midnight = datetime.combine(day, time.min, tzinfo=PARIS)
+        window_start = (midnight + timedelta(hours=first_hour)).astimezone(UTC)
+        window_end = (
+            end
+            if day == date.max and last_hour == 24
+            else (midnight + timedelta(hours=last_hour)).astimezone(UTC)
+        )
+        overlap_start = max(start, window_start)
+        overlap_end = min(end, window_end)
+        if overlap_start >= overlap_end:
+            continue
+        if overlap_start != last_end:
+            segment_start = overlap_start
+        if overlap_end - segment_start > DEFAULT_PERIOD_GAP:
+            return True
+        last_end = overlap_end
+    return False
 
 
 def compute_metrics(

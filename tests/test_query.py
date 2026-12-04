@@ -13,6 +13,7 @@ from velo.history import CSV_COLUMNS, Releve, StationRecord, get_history_folder
 from velo.query import (
     QueryFilters,
     compute_metrics,
+    count_query_interruptions,
     filter_releves,
     parse_days,
     parse_hours,
@@ -411,6 +412,42 @@ def test_cli_query_filters_and_errors(
         main(["query", "--metric", "avg_bikes", "--by", "station", "--top", "0"])
     assert exit_info.value.code == 2
     assert "--top" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize(
+    ("start", "end", "filters", "expected"),
+    [
+        (
+            "2026-11-18T08:55:00+01:00",
+            "2026-11-19T07:05:00+01:00",
+            QueryFilters(hours=(7, 9)),
+            0,
+        ),
+        (
+            "2026-11-18T08:45:00+01:00",
+            "2026-11-19T07:05:00+01:00",
+            QueryFilters(hours=(7, 9)),
+            1,
+        ),
+        (
+            "2026-11-20T23:54:00+01:00",
+            "2026-11-23T00:06:00+01:00",
+            QueryFilters(days=parse_days(["weekdays"])),
+            0,
+        ),
+        (
+            "2026-11-18T23:54:00+01:00",
+            "2026-11-19T00:06:00+01:00",
+            QueryFilters(days=parse_days(["weekdays"])),
+            1,
+        ),
+    ],
+)
+def test_query_interruptions_only_count_continuous_requested_time(
+    start: str, end: str, filters: QueryFilters, expected: int
+) -> None:
+    releves = [Releve(datetime.fromisoformat(value), {}) for value in (start, end)]
+    assert count_query_interruptions(releves, filters) == expected
 
 
 def test_cli_query_available_releves_and_station_gap(

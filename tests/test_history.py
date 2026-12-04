@@ -321,7 +321,7 @@ def test_cli_history_empty_and_filtering(
     (hist_dir / "2026-11-18.csv").write_text(
         f"{header}\n"
         "2026-11-18T08:00:00+01:00,1,5,15,true,true,true,\n"
-        "2026-11-18T08:05:00+01:00,1,6,14,true,true,true,\n"
+        "2026-11-18T08:05:15+01:00,1,6,14,true,true,true,\n"
         "2026-11-18T23:58:00+01:00,1,7,13,true,true,true,\n",
         encoding="utf-8",
     )
@@ -332,7 +332,7 @@ def test_cli_history_empty_and_filtering(
 
     assert main(["history"]) == 0
     out = capsys.readouterr().out
-    assert "Période 1 : 18/11/2026 08:00:00 -> 18/11/2026 08:05:00 | durée : 5m | 2 relevés" in out
+    assert "Période 1 : 18/11/2026 08:00:00 -> 18/11/2026 08:05:15 | durée : 5m 15s | 2 relevés" in out
     assert "Période 2 : 18/11/2026 23:58:00 -> 19/11/2026 00:02:00 | durée : 4m | 2 relevés" in out
 
     assert main(["history", "--from", "2026-11-19"]) == 0
