@@ -27,7 +27,6 @@ from velo.gbfs import (
 )
 from velo.history import (
     Period,
-    detect_interruptions,
     detect_periods,
     get_history_folder,
     read_history,
@@ -38,6 +37,7 @@ from velo.query import (
     GROUP_BY_CHOICES,
     METRICS,
     QueryFilters,
+    count_query_interruptions,
     filter_releves,
     format_metric_value,
     parse_days,
@@ -327,11 +327,12 @@ def _format_duration(delta: timedelta) -> str:
     total_seconds = int(delta.total_seconds())
     hours, remainder = divmod(total_seconds, 3600)
     minutes, seconds = divmod(remainder, 60)
-    if hours:
-        return f"{hours}h {minutes:02d}m"
-    if minutes:
-        return f"{minutes}m"
-    return f"{seconds}s"
+    if not (hours or minutes):
+        return f"{seconds}s"
+    duration = f"{hours}h {minutes:02d}m" if hours else f"{minutes}m"
+    if seconds:
+        duration += f" {seconds:02d}s"
+    return duration
 
 
 def _format_period(period: Period) -> str:
@@ -408,14 +409,13 @@ def _query(args: argparse.Namespace) -> int:
                 print(f"  {_format_period(period)}", file=sys.stderr)
             return 1
 
-        interruptions = detect_interruptions(selected)
+        interruptions = count_query_interruptions(selected, filters)
         if interruptions:
-            plural_i = "s" if len(interruptions) > 1 else ""
+            plural_i = "s" if interruptions > 1 else ""
             logger.warning(
-                "Avertissement : la sélection comporte %d interruption%s (%d périodes continues).",
-                len(interruptions),
+                "Avertissement : la sélection comporte %d interruption%s dans les créneaux demandés.",
+                interruptions,
                 plural_i,
-                len(interruptions) + 1,
             )
 
     rows = run_query(selected, metrics, group_by=args.group_by, top=args.top)

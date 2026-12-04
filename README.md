@@ -32,6 +32,18 @@ puis relancer la commande pour valider vos réglages.
 
 Une station est considérée **hors service** si elle n’est pas installée, ne permet pas la location ou ne permet pas le retour. Seules les stations en service sont ensuite classées comme **vides** (aucun vélo), **pleines** (aucune place libre) ou **disponibles**. Ainsi, une station hors service n’est pas comptée comme vide ou pleine.
 
+## Historique et analyse
+
+```powershell
+uv run velo history --from 2026-11-18 --to 2026-11-19
+uv run velo query --period 1 --metric avg_bikes avg_docks
+uv run velo query --days weekdays --hours 7-9 --metric empty_rate avg_docks --by station --top 3
+```
+
+- Deux relevés appartiennent à la même période si leur écart ne dépasse pas 10 minutes, même à minuit. Avec l’intervalle par défaut de 2 minutes, ce seuil tolère jusqu’à quatre créneaux manqués. `history` affiche les périodes qui recoupent les dates demandées, bornes incluses, et conserve leur numérotation pour `query --period`.
+- `query --date` sélectionne une journée en heure de Paris. Les bornes `--from` et `--to` sont inclusives. Une date seule commence à minuit pour `--from` et finit à la fin de la journée pour `--to`. La plage `--hours 7-9` inclut 7 h et exclut 9 h. Un écart hors des jours et heures demandés ne déclenche pas d’avertissement. Les calculs utilisent les relevés disponibles.
+- Avec `--by station` ou `--top`, les résultats sont classés par valeurs décroissantes dans l’ordre des métriques données à `--metric`. Dans le dernier exemple, `avg_docks` départage les stations à taux de vide égal. Si toutes les métriques sont égales, la clé du groupe (par exemple l’identifiant de station) départage les résultats dans l’ordre croissant.
+
 ## Répartition du travail
 
 ### Personne 1 · Installation, configuration, GBFS et collecte
@@ -61,7 +73,7 @@ Une station est considérée **hors service** si elle n’est pas installée, ne
 - [x] Implémenter `velo query --metric MÉTRIQUE [MÉTRIQUE ...]` avec les filtres `--date`, `--from` / `--to` (dates et heures), `--period N [N ...]` (numéros de `history`), `--days` (`weekdays`, `weekend` ou une liste de jours), `--hours` (par exemple `7-9`) et `--station <id>`. En l’absence de sélection par date ou période, interroger tout l’historique en appliquant les autres filtres demandés.
 - [x] Calculer `avg_bikes` et `avg_docks` (moyennes des vélos disponibles et des places libres), `empty_rate` et `full_rate` (proportions des relevés où la station est vide ou pleine). Permettre plusieurs métriques dans une requête, le regroupement avec `--by station|hour|weekday|day` et la limitation du classement avec `--top N`.
 - [x] Calculer sur les relevés disponibles et afficher leur nombre. Avertir si la sélection comporte des interruptions. Si elle est vide, afficher les périodes disponibles et renvoyer une erreur.
-- [ ] Définir et justifier le seuil de séparation des périodes. Documenter le traitement des bornes de dates et d’heures et l’ordre du classement avec plusieurs métriques. Tester les filtres, les regroupements, les métriques, les interruptions et les périodes qui traversent minuit.
+- [x] Définir et justifier le seuil de séparation des périodes. Documenter le traitement des bornes de dates et d’heures et l’ordre du classement avec plusieurs métriques. Tester les filtres, les regroupements, les métriques, les interruptions et les périodes qui traversent minuit.
 
 ## Format des données et règles communes
 
