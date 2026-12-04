@@ -258,7 +258,7 @@ def test_cli_query_filters_and_errors(
         encoding="utf-8",
     )
 
-    # Sans date ni période : tout l'historique avec --station et --hours
+    # Sans date ni période : tout l'historique avec --station et --hours (comporte une interruption)
     assert (
         main(
             [
@@ -274,13 +274,15 @@ def test_cli_query_filters_and_errors(
         )
         == 0
     )
-    out = capsys.readouterr().out
-    assert "2 relevés sélectionnés" in out
-    assert "Station : 42" in out
-    assert "avg_bikes : 4.00" in out
-    assert "empty_rate : 0.0%" in out
+    captured = capsys.readouterr()
+    assert "2 relevés sélectionnés" in captured.out
+    assert "Station : 42" in captured.out
+    assert "avg_bikes : 4.00" in captured.out
+    assert "empty_rate : 0.0%" in captured.out
+    assert "1 interruption" in captured.err
+    assert "1 interruption" in (data / "velo.log").read_text(encoding="utf-8")
 
-    # Sélection par période (période 3 traverse minuit) et --days
+    # Sélection par période sans interruption (période 3 traverse minuit) et --days
     assert (
         main(
             [
@@ -297,10 +299,11 @@ def test_cli_query_filters_and_errors(
         )
         == 0
     )
-    out_period = capsys.readouterr().out
-    assert "2 relevés sélectionnés" in out_period
-    assert "avg_bikes : 9.00" in out_period
-    assert "avg_docks : 11.00" in out_period
+    captured_period = capsys.readouterr()
+    assert "2 relevés sélectionnés" in captured_period.out
+    assert "avg_bikes : 9.00" in captured_period.out
+    assert "avg_docks : 11.00" in captured_period.out
+    assert "interruption" not in captured_period.err
 
     # Sélection par --date et --from / --to
     assert (
@@ -319,9 +322,10 @@ def test_cli_query_filters_and_errors(
         )
         == 0
     )
-    out_date = capsys.readouterr().out
-    assert "1 relevé sélectionné" in out_date
-    assert "empty_rate : 50.0%" in out_date
+    captured_date = capsys.readouterr()
+    assert "1 relevé sélectionné" in captured_date.out
+    assert "empty_rate : 50.0%" in captured_date.out
+    assert "interruption" not in captured_date.err
 
     # Regroupement par station avec noms en cache et --top
     (data / "vlille" / "station_information.json").write_text(
@@ -352,20 +356,34 @@ def test_cli_query_filters_and_errors(
         )
         == 0
     )
-    out_top = capsys.readouterr().out
-    lines_top = out_top.strip().splitlines()
+    captured_top = capsys.readouterr()
+    lines_top = captured_top.out.strip().splitlines()
     assert len(lines_top) == 2
     assert "43 (Gare Lille Flandres) : empty_rate : 100.0% | avg_bikes : 0.00" in lines_top[1]
+    assert "2 interruptions" in captured_top.err
 
     # Regroupement par journée et heure
     assert main(["query", "--metric", "avg_bikes", "--by", "day"]) == 0
-    out_day = capsys.readouterr().out
-    assert "2026-11-18 : avg_bikes : 4.50" in out_day
-    assert "2026-11-19 : avg_bikes : 8.00" in out_day
+    captured_day = capsys.readouterr()
+    assert "2026-11-18 : avg_bikes : 4.50" in captured_day.out
+    assert "2026-11-19 : avg_bikes : 8.00" in captured_day.out
 
-    # Sélection vide -> erreur
+    # Sélection vide -> affiche les périodes disponibles et renvoie une erreur
     assert main(["query", "--metric", "avg_bikes", "--station", "999"]) == 1
-    assert "aucun relevé" in capsys.readouterr().err
+    empty_station = capsys.readouterr()
+    assert not empty_station.out
+    assert "aucun relevé" in empty_station.err
+    assert "Périodes disponibles :" in empty_station.err
+    assert "Période 1 : 18/11/2026 07:30:00 -> 18/11/2026 07:30:00" in empty_station.err
+    assert "Période 2 : 18/11/2026 08:30:00 -> 18/11/2026 08:30:00" in empty_station.err
+    assert "Période 3 : 18/11/2026 23:58:00 -> 19/11/2026 00:02:00" in empty_station.err
+
+    # Période inexistante -> sélection vide -> affiche les périodes disponibles
+    assert main(["query", "--metric", "avg_bikes", "--period", "99"]) == 1
+    empty_period = capsys.readouterr()
+    assert not empty_period.out
+    assert "Périodes disponibles :" in empty_period.err
+    assert "Période 3 :" in empty_period.err
 
     # Bornes inversées -> erreur
     assert (
@@ -393,3 +411,38 @@ def test_cli_query_filters_and_errors(
         main(["query", "--metric", "avg_bikes", "--by", "station", "--top", "0"])
     assert exit_info.value.code == 2
     assert "--top" in capsys.readouterr().err
+
+
+def test_cli_query_available_releves_and_station_gap(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    config = tmp_path / "config" / "config.yaml"
+    data = tmp_path / "data"
+    monkeypatch.setattr("velo.config.user_config_path", lambda *a, **k: config.parent)
+    monkeypatch.setattr("velo.config.user_data_path", lambda *a, **k: data)
+    monkeypatch.setattr(
+        "velo.gbfs.urlopen", lambda *a, **k: (_ for _ in ()).throw(OSError())
+    )
+
+    assert main(["init"]) == 0
+    capsys.readouterr()
+
+    hist_dir = get_history_folder(data)
+    header = ",".join(CSV_COLUMNS)
+    # Période continue pour le réseau, mais station 42 absente entre 08:00 et 08:15
+    (hist_dir / "2026-11-18.csv").write_text(
+        f"{header}\n"
+        "2026-11-18T08:00:00+01:00,42,4,16,true,true,true,\n"
+        "2026-11-18T08:05:00+01:00,43,2,18,true,true,true,\n"
+        "2026-11-18T08:10:00+01:00,43,3,17,true,true,true,\n"
+        "2026-11-18T08:15:00+01:00,42,8,12,true,true,true,\n",
+        encoding="utf-8",
+    )
+
+    assert main(["query", "--metric", "avg_bikes", "--station", "42"]) == 0
+    captured = capsys.readouterr()
+    assert "2 relevés sélectionnés" in captured.out
+    assert "avg_bikes : 6.00" in captured.out
+    assert "1 interruption" in captured.err

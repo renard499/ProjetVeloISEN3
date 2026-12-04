@@ -11,6 +11,7 @@ from velo.cli import main
 from velo.history import (
     CSV_COLUMNS,
     Releve,
+    detect_interruptions,
     detect_periods,
     get_history_folder,
     read_history,
@@ -272,6 +273,30 @@ def test_detect_periods_across_midnight_and_multiple_in_one_day() -> None:
     assert periods[1].number == 2
     assert periods[1].count == 2
     assert periods[1].duration == timedelta(minutes=4)
+
+
+def test_detect_interruptions() -> None:
+    assert detect_interruptions([]) == []
+    one = [Releve(datetime.fromisoformat("2026-11-18T08:00:00+01:00"), {})]
+    assert detect_interruptions(one) == []
+
+    continuous = [
+        Releve(datetime.fromisoformat("2026-11-18T23:55:00+01:00"), {}),
+        Releve(datetime.fromisoformat("2026-11-19T00:05:00+01:00"), {}),
+    ]
+    assert detect_interruptions(continuous) == []
+
+    with_gap = [
+        Releve(datetime.fromisoformat("2026-11-18T08:00:00+01:00"), {}),
+        Releve(datetime.fromisoformat("2026-11-18T08:02:00+01:00"), {}),
+        Releve(datetime.fromisoformat("2026-11-18T08:13:00+01:00"), {}),
+    ]
+    assert detect_interruptions(with_gap) == [
+        (
+            datetime.fromisoformat("2026-11-18T08:02:00+01:00"),
+            datetime.fromisoformat("2026-11-18T08:13:00+01:00"),
+        )
+    ]
 
 
 def test_cli_history_empty_and_filtering(
