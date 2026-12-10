@@ -414,6 +414,36 @@ def _dashboard(args: argparse.Namespace) -> int:
         return run_dashboard(config, interval, low_bikes=low_bikes, low_docks=low_docks)
 
 
+def _tui(args: argparse.Namespace) -> int:
+    config = _network_config(args)
+    interval = config.refresh_seconds if args.refresh is None else args.refresh
+    if interval < 60:
+        raise ConfigError("--refresh doit être supérieur ou égal à 60 secondes.")
+    low_bikes = config.low_bikes if args.low_bikes is None else args.low_bikes
+    low_docks = config.low_docks if args.low_docks is None else args.low_docks
+    from velo.tui import build_forwarded_args, launch_in_new_terminal, run_tui
+
+    open_new_window = args.new_window or (sys.platform == "win32" and not args.here)
+    if open_new_window:
+        forwarded = build_forwarded_args(
+            refresh=args.refresh,
+            low_bikes=args.low_bikes,
+            low_docks=args.low_docks,
+            network=args.network,
+            data_folder=args.data_folder,
+            gbfs_url=args.gbfs_url,
+            log_level=args.log_level,
+        )
+        result = launch_in_new_terminal(forwarded)
+        print("Interface ILLEVIA ouverte dans une nouvelle fenêtre.")
+        return result
+
+    with command_log(
+        config.data_folder, args.log_level or config.log_level, console=False
+    ):
+        return run_tui(config, interval=interval, low_bikes=low_bikes, low_docks=low_docks)
+
+
 def _format_duration(delta: timedelta) -> str:
     total_seconds = int(delta.total_seconds())
     hours, remainder = divmod(total_seconds, 3600)
@@ -968,7 +998,30 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     map_parser.set_defaults(handler=_map)
 
-    for parser_with_alerts in (alerts_parser, dashboard_parser):
+    tui_help = "Lancer l’interface terminal interactive (TUI)."
+    tui_parser = subparsers.add_parser(
+        "tui", help=tui_help, description=tui_help
+    )
+    tui_parser.add_argument(
+        "--refresh",
+        type=_non_negative_int,
+        metavar="SECONDES",
+        help="Intervalle de rafraîchissement (60 s minimum).",
+    )
+    tui_window = tui_parser.add_mutually_exclusive_group()
+    tui_window.add_argument(
+        "--here",
+        action="store_true",
+        help="Exécuter le TUI dans le terminal courant.",
+    )
+    tui_window.add_argument(
+        "--new-window",
+        action="store_true",
+        help="Ouvrir le TUI dans une nouvelle fenêtre de terminal.",
+    )
+    tui_parser.set_defaults(handler=_tui)
+
+    for parser_with_alerts in (alerts_parser, dashboard_parser, tui_parser):
         parser_with_alerts.add_argument(
             "--low-bikes",
             type=_non_negative_int,
@@ -997,6 +1050,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         alerts_parser,
         dashboard_parser,
         map_parser,
+        tui_parser,
     ):
         _add_network_options(command_parser)
     _add_network_options(refresh_parser, multiple=True)
