@@ -4,6 +4,11 @@ Vélo est un outil en ligne de commande Python pour consulter l’état du rése
 
 Ce plan répartit le socle obligatoire entre les trois membres de l’équipe.
 
+Les tableaux du terminal utilisent Rich : les listes de stations, favoris, alertes,
+périodes et résultats d’analyse sont présentés en colonnes, avec un affichage adapté
+à la largeur du terminal. Les messages d’erreur et confirmations restent lisibles
+dans les scripts et les journaux.
+
 ## Initialisation et premiers relevés
 
 Depuis le dépôt, lancer `uv run velo init`. La commande affiche l’emplacement de

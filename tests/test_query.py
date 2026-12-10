@@ -177,9 +177,7 @@ def test_compute_metrics_values() -> None:
 def test_run_query_grouping_and_ranking() -> None:
     releves = _sample_releves()
 
-    by_station = run_query(
-        releves, ("empty_rate", "avg_bikes"), group_by="station"
-    )
+    by_station = run_query(releves, ("empty_rate", "avg_bikes"), group_by="station")
     assert [row.label for row in by_station] == ["2", "1"]
     assert by_station[0].metrics["empty_rate"] == pytest.approx(0.2)
     assert by_station[0].metrics["avg_bikes"] == pytest.approx(7.0)
@@ -254,8 +252,7 @@ def test_cli_query_filters_and_errors(
         encoding="utf-8",
     )
     (hist_dir / "2026-11-19.csv").write_text(
-        f"{header}\n"
-        "2026-11-19T00:02:00+01:00,42,8,12,true,true,true,\n",
+        f"{header}\n2026-11-19T00:02:00+01:00,42,8,12,true,true,true,\n",
         encoding="utf-8",
     )
 
@@ -278,8 +275,8 @@ def test_cli_query_filters_and_errors(
     captured = capsys.readouterr()
     assert "2 relevés sélectionnés" in captured.out
     assert "Station : 42" in captured.out
-    assert "avg_bikes : 4.00" in captured.out
-    assert "empty_rate : 0.0%" in captured.out
+    assert "avg_bikes" in captured.out and "4.00" in captured.out
+    assert "empty_rate" in captured.out and "0.0%" in captured.out
     assert "1 interruption" in captured.err
     assert "1 interruption" in (data / "velo.log").read_text(encoding="utf-8")
 
@@ -302,8 +299,8 @@ def test_cli_query_filters_and_errors(
     )
     captured_period = capsys.readouterr()
     assert "2 relevés sélectionnés" in captured_period.out
-    assert "avg_bikes : 9.00" in captured_period.out
-    assert "avg_docks : 11.00" in captured_period.out
+    assert "avg_bikes" in captured_period.out and "9.00" in captured_period.out
+    assert "avg_docks" in captured_period.out and "11.00" in captured_period.out
     assert "interruption" not in captured_period.err
 
     # Sélection par --date et --from / --to
@@ -325,7 +322,7 @@ def test_cli_query_filters_and_errors(
     )
     captured_date = capsys.readouterr()
     assert "1 relevé sélectionné" in captured_date.out
-    assert "empty_rate : 50.0%" in captured_date.out
+    assert "empty_rate" in captured_date.out and "50.0%" in captured_date.out
     assert "interruption" not in captured_date.err
 
     # Regroupement par station avec noms en cache et --top
@@ -335,7 +332,12 @@ def test_cli_query_filters_and_errors(
                 "data": {
                     "stations": [
                         {"station_id": "42", "name": "Rihour", "lat": 50.6, "lon": 3.0},
-                        {"station_id": "43", "name": "Gare Lille Flandres", "lat": 50.6, "lon": 3.0},
+                        {
+                            "station_id": "43",
+                            "name": "Gare Lille Flandres",
+                            "lat": 50.6,
+                            "lon": 3.0,
+                        },
                     ]
                 }
             }
@@ -358,16 +360,17 @@ def test_cli_query_filters_and_errors(
         == 0
     )
     captured_top = capsys.readouterr()
-    lines_top = captured_top.out.strip().splitlines()
-    assert len(lines_top) == 2
-    assert "43 (Gare Lille Flandres) : empty_rate : 100.0% | avg_bikes : 0.00" in lines_top[1]
+    assert "Résultats par station" in captured_top.out
+    assert "43 (Gare Lille Flandres)" in captured_top.out
+    assert "empty_rate" in captured_top.out and "100.0%" in captured_top.out
+    assert "avg_bikes" in captured_top.out and "0.00" in captured_top.out
     assert "2 interruptions" in captured_top.err
 
     # Regroupement par journée et heure
     assert main(["query", "--metric", "avg_bikes", "--by", "day"]) == 0
     captured_day = capsys.readouterr()
-    assert "2026-11-18 : avg_bikes : 4.50" in captured_day.out
-    assert "2026-11-19 : avg_bikes : 8.00" in captured_day.out
+    assert "2026-11-18" in captured_day.out and "4.50" in captured_day.out
+    assert "2026-11-19" in captured_day.out and "8.00" in captured_day.out
 
     # Sélection vide -> affiche les périodes disponibles et renvoie une erreur
     assert main(["query", "--metric", "avg_bikes", "--station", "999"]) == 1
@@ -481,5 +484,5 @@ def test_cli_query_available_releves_and_station_gap(
     assert main(["query", "--metric", "avg_bikes", "--station", "42"]) == 0
     captured = capsys.readouterr()
     assert "2 relevés sélectionnés" in captured.out
-    assert "avg_bikes : 6.00" in captured.out
+    assert "avg_bikes" in captured.out and "6.00" in captured.out
     assert "1 interruption" in captured.err

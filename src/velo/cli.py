@@ -18,6 +18,7 @@ from velo.config import (
     load_config,
     network_id,
 )
+from velo.display import make_table, print_panel, print_table
 from velo.favorites_store import (
     FavoritesError,
     add_favorite,
@@ -55,12 +56,12 @@ from velo.query import (
 )
 from velo.realtime import (
     NO_FAVORITES,
-    alert_lines,
-    favorite_lines,
+    alert_rows,
+    favorite_rows,
     fetch_named_status,
     run_dashboard,
     state_label,
-    summary_lines,
+    summary_rows,
 )
 from velo.visualizations import MAP_METRICS, query_plot, station_geojson
 
@@ -210,8 +211,10 @@ def _status(args: argparse.Namespace) -> int:
                 "Lancez velo refresh."
             )
 
-    print(f"{config.network_name} - données du {updated_at:%d/%m/%Y à %H:%M}")
-    print(*summary_lines(feed), sep="\n")
+    print_panel(
+        f"{config.network_name} · données du {updated_at:%d/%m/%Y à %H:%M}",
+        make_table("État du réseau", ("Indicateur", "Valeur"), summary_rows(feed)),
+    )
     return 0
 
 
@@ -224,13 +227,19 @@ def _station_list(args: argparse.Namespace) -> int:
             logger.error("Erreur : %s", error)
             return 1
 
-    print("ID Station")
-    for station in sorted(
-        stations, key=lambda item: (item.name.casefold(), item.station_id)
-    ):
-        print(f"{station.station_id} {station.name}")
     if not stations:
         print("Aucune station trouvée.")
+    else:
+        print_table(
+            "Stations V’Lille",
+            ("ID", "Station"),
+            (
+                (station.station_id, station.name)
+                for station in sorted(
+                    stations, key=lambda item: (item.name.casefold(), item.station_id)
+                )
+            ),
+        )
     return 0
 
 
@@ -263,13 +272,19 @@ def _station_search(args: argparse.Namespace) -> int:
         for station in stations
         if expression.search(_normalize_station_search(station.name))
     ]
-    print("ID Station")
-    for station in sorted(
-        matches, key=lambda item: (item.name.casefold(), item.station_id)
-    ):
-        print(f"{station.station_id} {station.name}")
     if not matches:
         print(f"Aucune station ne correspond à {args.text!r}.")
+    else:
+        print_table(
+            f"Résultats · {args.text}",
+            ("ID", "Station"),
+            (
+                (station.station_id, station.name)
+                for station in sorted(
+                    matches, key=lambda item: (item.name.casefold(), item.station_id)
+                )
+            ),
+        )
     return 0
 
 
@@ -290,15 +305,18 @@ def _station_show(args: argparse.Namespace) -> int:
             logger.error("Erreur : la station %s n'existe pas.", args.station_id)
             return 1
 
-    print(
-        f"{args.station_id} {name or 'Station'} - données du {updated_at:%d/%m/%Y à %H:%M}"
-    )
     if station is None:
-        print("Données de disponibilité indisponibles.")
+        details = "Données de disponibilité indisponibles."
     else:
-        print(f"Vélos disponibles : {station.bikes}")
-        print(f"Places libres : {station.docks}")
-        print(f"État : {state_label(station)}")
+        details = (
+            f"Vélos disponibles : {station.bikes}\n"
+            f"Places libres : {station.docks}\n"
+            f"État : {state_label(station)}"
+        )
+    print_panel(
+        f"{args.station_id} {name or 'Station'} - données du {updated_at:%d/%m/%Y à %H:%M}",
+        details,
+    )
     return 0
 
 
@@ -319,7 +337,11 @@ def _favorites(args: argparse.Namespace) -> int:
             logger.error("Erreur : %s", error)
             return 1
 
-    print(*favorite_lines(favorites, names, feed), sep="\n")
+    print_table(
+        "Stations favorites",
+        ("ID", "Station", "Vélos", "Places", "État", "Variation"),
+        favorite_rows(favorites, names, feed),
+    )
     return 0
 
 
@@ -362,8 +384,22 @@ def _alerts(args: argparse.Namespace) -> int:
             logger.error("Erreur : %s", error)
             return 1
 
-    print(f"{config.network_name} - alertes du {updated_at:%d/%m/%Y à %H:%M}")
-    print(*alert_lines(feed, names, low_bikes, low_docks), sep="\n")
+    rows = alert_rows(feed, names, low_bikes, low_docks)
+    if not rows:
+        print("Aucune alerte.")
+    else:
+        categories = ("Hors service", "Vides ou presque", "Pleines ou presque")
+        counts = {
+            category: sum(row[0] == category for row in rows) for category in categories
+        }
+        print_table(
+            f"{config.network_name} · alertes du {updated_at:%d/%m/%Y à %H:%M}",
+            ("Catégorie", "ID", "Station / seuil"),
+            (
+                (f"{category} ({counts[category]})", station_id, details)
+                for category, station_id, details in rows
+            ),
+        )
     return 0
 
 
@@ -418,8 +454,20 @@ def _history(args: argparse.Namespace) -> int:
     if not filtered:
         print("Aucune période pour les dates demandées.")
         return 0
-    for period in filtered:
-        print(_format_period(period))
+    print_table(
+        "Périodes de collecte",
+        ("Période", "Début", "Fin", "Durée", "Relevés"),
+        (
+            (
+                f"Période {period.number}",
+                period.start.strftime("%d/%m/%Y %H:%M:%S"),
+                period.end.strftime("%d/%m/%Y %H:%M:%S"),
+                _format_duration(period.duration),
+                period.count,
+            )
+            for period in filtered
+        ),
+    )
     return 0
 
 
@@ -496,20 +544,37 @@ def _query(args: argparse.Namespace) -> int:
         print(query_plot(rows, metrics, station_names))
         return 0
     if args.group_by is None:
-        for metric in metrics:
-            print(f"{metric} : {format_metric_value(metric, rows[0].metrics[metric])}")
+        print_table(
+            "Résultats",
+            ("Métrique", "Valeur"),
+            (
+                (metric, format_metric_value(metric, rows[0].metrics[metric]))
+                for metric in metrics
+            ),
+        )
     else:
+        table_rows = []
         for row in rows:
             label = row.label
             if args.group_by == "station":
                 name = station_names.get(str(row.key))
                 if name is not None:
                     label = f"{row.key} ({name})"
-            values = " | ".join(
-                f"{metric} : {format_metric_value(metric, row.metrics[metric])}"
-                for metric in metrics
+            table_rows.append(
+                (
+                    label,
+                    row.observation_count,
+                    *(
+                        format_metric_value(metric, row.metrics[metric])
+                        for metric in metrics
+                    ),
+                )
             )
-            print(f"{label} : {values}")
+        print_table(
+            "Résultats par " + args.group_by,
+            ("Groupe", "Observations", *metrics),
+            table_rows,
+        )
     return 0
 
 
@@ -574,9 +639,7 @@ def _non_negative_int(value: str) -> int:
     except ValueError:
         number = -1
     if number < 0:
-        raise argparse.ArgumentTypeError(
-            "entier positif ou nul attendu."
-        )
+        raise argparse.ArgumentTypeError("entier positif ou nul attendu.")
     return number
 
 
@@ -738,14 +801,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         dest="date_from",
         type=parse_time_bound,
         metavar="DATE_HEURE",
-        help="Borne de début (AAAA-MM-JJ ou \"AAAA-MM-JJ HH:MM\").",
+        help='Borne de début (AAAA-MM-JJ ou "AAAA-MM-JJ HH:MM").',
     )
     query_parser.add_argument(
         "--to",
         dest="date_to",
         type=parse_time_bound,
         metavar="DATE_HEURE",
-        help="Borne de fin (AAAA-MM-JJ ou \"AAAA-MM-JJ HH:MM\").",
+        help='Borne de fin (AAAA-MM-JJ ou "AAAA-MM-JJ HH:MM").',
     )
     query_parser.add_argument(
         "--period",

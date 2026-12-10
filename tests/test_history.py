@@ -308,7 +308,9 @@ def test_cli_history_empty_and_filtering(
     data = tmp_path / "data"
     monkeypatch.setattr("velo.config.user_config_path", lambda *a, **k: config.parent)
     monkeypatch.setattr("velo.config.user_data_path", lambda *a, **k: data)
-    monkeypatch.setattr("velo.gbfs.urlopen", lambda *a, **k: (_ for _ in ()).throw(OSError()))
+    monkeypatch.setattr(
+        "velo.gbfs.urlopen", lambda *a, **k: (_ for _ in ()).throw(OSError())
+    )
 
     assert main(["init"]) == 0
     capsys.readouterr()
@@ -332,8 +334,11 @@ def test_cli_history_empty_and_filtering(
 
     assert main(["history"]) == 0
     out = capsys.readouterr().out
-    assert "Période 1 : 18/11/2026 08:00:00 -> 18/11/2026 08:05:15 | durée : 5m 15s | 2 relevés" in out
-    assert "Période 2 : 18/11/2026 23:58:00 -> 19/11/2026 00:02:00 | durée : 4m | 2 relevés" in out
+    assert "Périodes de collecte" in out
+    assert "Période 1" in out and "18/11/2026 08:00:00" in out
+    assert "18/11/2026 08:05:15" in out and "5m 15s" in out
+    assert "Période 2" in out and "18/11/2026 23:58:00" in out
+    assert "19/11/2026 00:02:00" in out and "4m" in out
 
     assert main(["history", "--from", "2026-11-19"]) == 0
     filtered_out = capsys.readouterr().out

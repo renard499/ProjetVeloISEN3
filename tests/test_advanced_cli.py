@@ -128,14 +128,16 @@ def test_network_registry_keeps_legacy_data_and_can_refresh_all(
     assert len(list((data / "campus" / "history").glob("*.csv"))) == 1
 
     assert main(["query", "--metric", "avg_bikes", "--station", "1"]) == 0
-    assert "avg_bikes : 8.00" in capsys.readouterr().out
+    output = capsys.readouterr().out
+    assert "avg_bikes" in output and "8.00" in output
     assert (
         main(
             ["query", "--metric", "avg_bikes", "--station", "1", "--network", "vlille"]
         )
         == 0
     )
-    assert "avg_bikes : 3.00" in capsys.readouterr().out
+    output = capsys.readouterr().out
+    assert "avg_bikes" in output and "3.00" in output
     assert main(["network", "remove", "campus"]) == 1
     assert main(["network", "default", "vlille"]) == 0
     assert main(["network", "remove", "campus"]) == 0
@@ -181,7 +183,7 @@ def test_query_plot_and_single_value_fallback(
     assert main(["query", "--metric", "avg_bikes", "--plot"]) == 0
     output = capsys.readouterr()
     assert "au moins deux groupes" in output.err
-    assert "avg_bikes : 2.00" in output.out
+    assert "avg_bikes" in output.out and "2.00" in output.out
 
 
 def test_map_exports_network_points_with_live_and_historical_colors(
