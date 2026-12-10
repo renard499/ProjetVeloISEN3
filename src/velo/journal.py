@@ -7,7 +7,7 @@ from pathlib import Path
 
 
 @contextmanager
-def command_log(folder: Path, level: str) -> Iterator[None]:
+def command_log(folder: Path, level: str, *, console: bool = True) -> Iterator[None]:
     """Configurer le journal Vélo pendant une commande."""
     folder.mkdir(parents=True, exist_ok=True)
     logger = logging.getLogger("velo")
@@ -20,16 +20,22 @@ def command_log(folder: Path, level: str) -> Iterator[None]:
     file_handler.setFormatter(
         logging.Formatter("%(asctime)s %(levelname)s %(message)s")
     )
-    console_handler = logging.StreamHandler()
-    console_handler.setLevel(console_level)
-    logger.setLevel(console_level)
+    handlers: list[logging.Handler] = [file_handler]
+    if console:
+        console_handler = logging.StreamHandler()
+        console_handler.setLevel(console_level)
+        handlers.append(console_handler)
+        logger.setLevel(min(file_level, console_level) if file_level else console_level)
+    else:
+        logger.setLevel(file_level)
+
     logger.propagate = False
-    for handler in (file_handler, console_handler):
+    for handler in handlers:
         logger.addHandler(handler)
     try:
         yield
     finally:
-        for handler in (file_handler, console_handler):
+        for handler in handlers:
             logger.removeHandler(handler)
             handler.close()
         logger.setLevel(previous_level)
