@@ -1,185 +1,387 @@
-# ProjetVeloISEN3
+# Vélo
 
-Vélo est un outil en ligne de commande Python pour consulter l’état du réseau V’Lille à partir de ses flux GBFS, suivre ses stations favorites et constituer un historique des disponibilités. Un **relevé** correspond à l’état de toutes les stations à un instant donné. Une **période** regroupe des relevés consécutifs sans interruption.
+Vélo est un outil en ligne de commande, écrit en Python, qui suit le réseau de vélos en libre-service V’Lille à partir de ses données ouvertes au format GBFS. Il permet de :
 
-Ce plan répartit le socle obligatoire entre les trois membres de l’équipe.
+- consulter l’état du réseau et des stations en temps réel ;
+- suivre ses stations favorites et repérer les stations vides, pleines ou hors service ;
+- enregistrer des relevés réguliers, puis les analyser ;
+- utiliser d’autres réseaux GBFS, tracer des graphiques et exporter une carte.
 
-Les tableaux du terminal utilisent Rich : les listes de stations, favoris, alertes,
-périodes et résultats d’analyse sont présentés en colonnes, avec un affichage adapté
-à la largeur du terminal. Les messages d’erreur et confirmations restent lisibles
-dans les scripts et les journaux.
+## Sommaire
 
-## Initialisation et premiers relevés
+- [Installation](#installation)
+- [Premier lancement](#premier-lancement)
+- [Commandes](#commandes)
+- [Configuration](#configuration)
+- [Données enregistrées](#données-enregistrées)
+- [Choix de conception](#choix-de-conception)
+- [Développement et tests](#développement-et-tests)
 
-Depuis le dépôt, lancer `uv run velo init`. La commande affiche l’emplacement de
-`config.yaml`, prépare le dossier d’historique et télécharge les métadonnées de
-V’Lille. Si le téléchargement échoue, les fichiers locaux restent disponibles et
-la commande affiche un avertissement. Vous pouvez modifier le YAML à la main,
-puis relancer la commande pour valider vos réglages.
+## Installation
 
-- `uv run velo init --force` rétablit les réglages par défaut et conserve les fichiers de données.
-- `uv run velo refresh` télécharge de nouveau les trois fichiers JSON et affiche le nombre de stations et la date de mise à jour.
-- `uv run velo collect --once` enregistre l’état courant dans le CSV du jour. Le nom du fichier et `timestamp` suivent le `last_updated` du flux en heure de Paris. Un relevé déjà enregistré est ignoré et un `last_reported` absent reste vide.
-- `uv run velo collect` relève le réseau immédiatement, puis à l’intervalle défini dans `collect.interval_seconds`, jusqu’à Ctrl+C. `--interval 60` remplace cet intervalle pour une exécution. Le minimum est de 60 secondes.
-- `uv run velo collect --duration 30m` arrête la collecte après 30 minutes. Les unités possibles sont `s`, `m` et `h`. `uv run velo collect --until "2026-12-01 18:00"` l’arrête à l’heure indiquée à Paris. Une requête en cours peut finir avant l’affichage du bilan. En cas de panne réseau, le mode périodique reprend au prochain intervalle.
-- Si aucun relevé valide n’a été reçu avant l’arrêt programmé, `collect` renvoie le code de sortie `1`. Un relevé valide déjà enregistré compte comme une collecte réussie sans ajouter de ligne au CSV.
-- Les trois commandes acceptent `--data-folder DOSSIER`, `--gbfs-url URL` et `--log-level NIVEAU` pour une seule exécution. Le journal `velo.log` est écrit dans le dossier de données utilisé. Les erreurs et avertissements restent visibles au terminal. Dans le YAML, un chemin relatif dans `data.folder` part du dossier de `config.yaml`.
+Il faut [Git](https://git-scm.com/downloads) et [uv](https://docs.astral.sh/uv/) 0.13.10 ou plus récent. Le projet utilise Python 3.15, que uv télécharge lui-même s’il est absent.
 
-## Commandes temps réel disponibles
+### 1. Installer uv
 
-- `uv run velo status` télécharge le flux `station_status` et affiche son horodatage en heure de Paris, les états des stations, les totaux de vélos et de places libres ainsi que le taux de remplissage. La commande avertit si les métadonnées locales sont absentes ou plus anciennes que `refresh.max_age_days`. L’option `--max-age-days JOURS` remplace ce réglage pour une exécution.
-- `uv run velo station list` télécharge `station_information` et affiche les identifiants et noms des stations, triés par nom.
-- `uv run velo station search TEXTE` recherche dans les noms des stations. La recherche est partielle, insensible à la casse et aux accents, et accepte les expressions régulières Python. Exemples : `uv run velo station search gare` ou `uv run velo station search "^gare.*flandres$"`. Une expression régulière invalide renvoie une erreur.
-- `uv run velo station show ID` affiche le nom, les disponibilités et l’état d’une station. Trouvez son identifiant avec `station list` ou `station search`.
-- `uv run velo favorites` affiche les favoris avec leur état courant. `uv run velo favorites add ID` ajoute un favori et `uv run velo favorites remove ID` le retire. Les favoris sont enregistrés dans `favorites.json` dans le dossier du réseau, avec une limite de 10 stations.
-- `uv run velo alerts` affiche les stations hors service, vides ou presque vides et pleines ou presque pleines. Les seuils inclusifs viennent de `config.yaml` (`alerts.low_bikes` et `alerts.low_docks`) et peuvent être remplacés, par exemple avec `uv run velo alerts --low-bikes 5 --low-docks 3`. Une station hors service n’est pas comptée comme vide ou pleine.
-- `uv run velo dashboard` affiche les statistiques du réseau, les favoris avec leurs variations depuis le relevé précédent, et les alertes. Le tableau indique l’heure des données et le temps avant le prochain rafraîchissement. `--refresh 120` remplace `dashboard.refresh_seconds` pour une exécution (60 secondes minimum). Les seuils `--low-bikes` et `--low-docks` sont aussi disponibles. En cas de panne, le dernier relevé reste affiché. Quittez avec Ctrl+C.
-
-Une station est considérée **hors service** si elle n’est pas installée, ne permet pas la location ou ne permet pas le retour. Seules les stations en service sont ensuite classées comme **vides** (aucun vélo), **pleines** (aucune place libre) ou **disponibles**. Ainsi, une station hors service n’est pas comptée comme vide ou pleine.
-
-## Historique et analyse
+Sous Windows, dans PowerShell :
 
 ```powershell
-uv run velo history --from 2026-11-18 --to 2026-11-19
-uv run velo query --period 1 --metric avg_bikes avg_docks
-uv run velo query --days weekdays --hours 7-9 --metric empty_rate avg_docks --by station --top 3
+powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
 ```
 
-- Deux relevés appartiennent à la même période si leur écart ne dépasse pas 10 minutes, même à minuit. Avec l’intervalle par défaut de 2 minutes, ce seuil tolère jusqu’à quatre créneaux manqués. `history` affiche les périodes qui recoupent les dates demandées, bornes incluses, et conserve leur numérotation pour `query --period`.
-- `query --date` sélectionne une journée en heure de Paris. Les bornes `--from` et `--to` sont inclusives. Une date seule commence à minuit pour `--from` et finit à la fin de la journée pour `--to`. La plage `--hours 7-9` inclut 7 h et exclut 9 h. Un écart hors des jours et heures demandés ne déclenche pas d’avertissement. Les calculs utilisent les relevés disponibles.
-- Avec `--by station` ou `--top`, les résultats sont classés par valeurs décroissantes dans l’ordre des métriques données à `--metric`. Dans le dernier exemple, `avg_docks` départage les stations à taux de vide égal. Si toutes les métriques sont égales, la clé du groupe (par exemple l’identifiant de station) départage les résultats dans l’ordre croissant.
+Sous Linux ou macOS :
 
-## Répartition du travail
-
-### Personne 1 · Installation, configuration, GBFS et collecte
-
-- [ ] Préparer le paquet Python avec uv dans `src/velo/`, déclarer `velo` dans `[project.scripts]` et mettre en place le point d’entrée `argparse` auquel les autres commandes se raccordent.
-- [ ] Créer et valider `config.yaml` au démarrage des commandes. Couvrir le réseau et l’URL de découverte, le dossier de données et les réglages illustrés dans le sujet (cache de 7 jours, collecte toutes les 120 s, tableau de bord toutes les 60 s, seuils d’alerte de 2 vélos et 2 places, niveau `INFO`). Configurer `logging` vers la console et un fichier.
-- [ ] Isoler la découverte, le téléchargement et la validation GBFS dans un module. Exposer aux autres commandes des objets Python pour les stations, leur état et le relevé horodaté. Charger l’URL du flux de découverte depuis la configuration et en déduire celles des autres flux.
-- [ ] Implémenter `velo init [--force]`. Créer la configuration et le dossier de données, conserver une configuration existante sauf avec `--force`, puis télécharger `system_information`, `station_information` et `vehicle_types`. Si le réseau est indisponible, conserver l’initialisation locale et afficher un avertissement.
-- [ ] Implémenter `velo refresh`. Enregistrer les trois fichiers JSON dans le dossier du réseau et afficher la date de mise à jour et le nombre de stations. Fournir un contrôle de leur ancienneté pour `status`.
-- [ ] Implémenter `velo collect [--interval SECONDES] [--duration DURÉE | --until "AAAA-MM-JJ HH:MM" | --once]`. Respecter un intervalle minimal de 60 s. Sans mode d’arrêt, collecter jusqu’à Ctrl+C. Journaliser les erreurs réseau et réessayer. Afficher le nombre de relevés enregistrés, le début et la fin à l’arrêt, y compris après Ctrl+C.
-- [ ] Écrire les relevés dans les CSV journaliers en accord avec la personne 3. Ajouter les relevés successifs au fichier du jour, changer de fichier à minuit et ignorer un relevé dont le `last_updated` est identique à celui du précédent.
-- [ ] Tester les configurations invalides, la découverte GBFS avec des réponses simulées, `init --force`, la reprise après une erreur réseau, le passage de minuit et les doublons de relevés.
-
-### Personne 2 · Commandes temps réel et tableau de bord
-
-- [x] Implémenter `velo status`. Télécharger `station_status` à chaque lancement et afficher le nom du réseau, la date du flux (`last_updated`), le nombre de stations en service, hors service, vides et pleines, les totaux de vélos et places libres et le taux de remplissage. Inviter à lancer `velo refresh` si les fichiers en cache sont trop anciens.
-- [x] Implémenter `velo station list`, `velo station search <texte>` et `velo station show <id>`. Afficher les noms et identifiants, documenter la recherche et permettre la consultation par identifiant.
-- [x] Implémenter `velo favorites`, `velo favorites add <id>` et `velo favorites remove <id>`. Afficher l’état actuel des favoris et les conserver dans un fichier dédié. Limiter la liste à 10 stations. Gérer l’identifiant inconnu, le doublon, la liste pleine et le retrait d’une station absente. Si la liste est vide, expliquer comment ajouter un favori.
-- [x] Implémenter `velo alerts [--low-bikes N] [--low-docks N]`. Grouper les stations hors service, vides ou presque vides, pleines ou presque pleines. Appliquer les seuils inclusifs et exclure les stations hors service des deux autres catégories. Signaler l’absence d’alertes.
-- [x] Implémenter `velo dashboard [--refresh SECONDES]` avec un minimum de 60 s. Afficher le réseau, l’horodatage des données, le compte à rebours, les statistiques globales, les variations de vélos et de places libres des favoris et les alertes. Réutiliser les fonctions de `status`, `favorites` et `alerts`. En cas d’erreur réseau, signaler le problème en conservant le dernier affichage. Fermer avec Ctrl+C.
-- [x] Définir les états de station à partir de `is_installed`, `is_renting`, `is_returning` et des compteurs. Appliquer les mêmes règles aux relevés historiques et tester les cas limites des seuils, la recherche, les favoris et le tableau de bord.
-
-### Personne 3 · Historique et analyse
-
-- [x] Lire les CSV journaliers du réseau et reconstituer les relevés. Signaler et journaliser les lignes invalides. Définir avec la personne 1 un petit jeu de CSV commun pour les tests.
-- [x] Implémenter `velo history [--from AAAA-MM-JJ] [--to AAAA-MM-JJ]`. Reconstituer les périodes selon l’écart entre relevés, y compris à travers minuit et lorsqu’un fichier contient plusieurs périodes. Les numéroter de la plus ancienne à la plus récente et afficher le début, la fin, la durée et le nombre de relevés. Inviter à lancer `velo collect` si l’historique est vide.
-- [x] Implémenter `velo query --metric MÉTRIQUE [MÉTRIQUE ...]` avec les filtres `--date`, `--from` / `--to` (dates et heures), `--period N [N ...]` (numéros de `history`), `--days` (`weekdays`, `weekend` ou une liste de jours), `--hours` (par exemple `7-9`) et `--station <id>`. En l’absence de sélection par date ou période, interroger tout l’historique en appliquant les autres filtres demandés.
-- [x] Calculer `avg_bikes` et `avg_docks` (moyennes des vélos disponibles et des places libres), `empty_rate` et `full_rate` (proportions des relevés où la station est vide ou pleine). Permettre plusieurs métriques dans une requête, le regroupement avec `--by station|hour|weekday|day` et la limitation du classement avec `--top N`.
-- [x] Calculer sur les relevés disponibles et afficher leur nombre. Avertir si la sélection comporte des interruptions. Si elle est vide, afficher les périodes disponibles et renvoyer une erreur.
-- [x] Définir et justifier le seuil de séparation des périodes. Documenter le traitement des bornes de dates et d’heures et l’ordre du classement avec plusieurs métriques. Tester les filtres, les regroupements, les métriques, les interruptions et les périodes qui traversent minuit.
-
-## Format des données et règles communes
-
-- Utiliser V’Lille par défaut. Stocker les trois fichiers JSON de métadonnées dans le dossier `vlille/` et les relevés dans `vlille/history/AAAA-MM-JJ.csv`, sous le dossier de données configuré.
-- Écrire une ligne par station et par relevé. Utiliser des dates ISO 8601 en heure locale avec décalage horaire et des booléens `true` ou `false`. Respecter strictement l’ordre des colonnes pour pouvoir relire les fichiers des autres groupes.
-
-  ```csv
-  timestamp,station_id,bikes,docks,is_installed,is_renting,is_returning,last_reported
-  2026-11-18T08:14:00+01:00,42,3,17,true,true,true,2026-11-18T08:13:41+01:00
-  ```
-
-- Prévoir une option de commande pour chaque réglage utilisé. Prendre en priorité la valeur passée en option, puis celle de `config.yaml`, puis la valeur par défaut définie dans le code.
-- Traiter les erreurs avec un message clair et un code de sortie non nul, sans trace d’exception. Un avertissement permet à la commande de poursuivre. Utiliser `logging` pour les messages de suivi et nommer le réglage concerné en cas de configuration invalide.
-- Assurer la compatibilité Windows et Linux avec `pathlib`, `encoding="utf-8"` et `newline=""` pour les CSV. Séparer les calculs de l’affichage, typer le code et écrire les docstrings. Écrire les tests avec `pytest` sur de petits jeux de données et simuler les appels à l’API.
-
-## Intégration et livrables
-
-1. **Avant de coder.** Se mettre d’accord sur les objets station, état et relevé, leurs horodatages et les fonctions que les commandes partageront. Valider avec les personnes 1 et 3 le lien entre `last_updated`, le `timestamp` CSV et le découpage par jour. Partager des exemples GBFS et CSV minimaux pour que chacun puisse avancer en parallèle.
-2. **Dès que la collecte fonctionne.** Lancer des collectes sur plusieurs créneaux. Tester `history` et `query` sur des données réelles et sur des données de test couvrant les interruptions et minuit. Vérifier que la définition des états est cohérente entre les commandes temps réel et les métriques.
-3. **Avant le rendu.** Vérifier sur Windows et Linux l’installation avec `uv tool install`, le premier lancement avec `velo init`, puis toutes les commandes, dont le tableau de bord. Faire passer `uv run pytest` et `uv run ruff check`.
-4. **Dépôt GitHub.** Fournir le code, les tests, `pyproject.toml`, `uv.lock` et le README. Laisser `.venv` et les collectes volumineuses hors du dépôt. Compléter le README avec l’installation de uv jusqu’au premier lancement, des exemples pour chaque commande et la justification des choix de classification, de recherche et de détection des périodes. Envoyer le lien du dépôt à l’enseignant et lui donner accès s’il est privé.
-5. **Vidéo de 8 à 10 minutes.** La personne 1 présente l’installation depuis le dépôt et la collecte. La personne 2 montre les commandes sur les données en direct, dont le tableau de bord. La personne 3 démontre l’historique et une requête sur des relevés préparés. Présenter aussi les éventuels bonus réalisés.
-
-## Fonctionnalités avancées proposées
-
-L’énoncé accorde un bonus lorsque le socle obligatoire est complet et que les extensions réalisées sont testées et documentées. Trois extensions sont disponibles, puis le tableau liste les autres propositions.
-
-### Plusieurs réseaux GBFS
-
-```powershell
-uv run velo network list
-uv run velo network add campus "URL_GBFS_DU_RESEAU"
-uv run velo network default campus
-uv run velo status --network vlille
-uv run velo refresh --network vlille campus
-uv run velo network default vlille
-uv run velo network remove campus
+```bash
+curl -LsSf https://astral.sh/uv/install.sh | sh
 ```
 
-Remplacez `URL_GBFS_DU_RESEAU` par l’adresse du flux de découverte GBFS 2.x. L’ajout télécharge les métadonnées du réseau. Chaque réseau a son propre dossier pour le cache, les favoris et les relevés. V’Lille conserve son dossier `vlille`. Les horaires des commandes restent exprimés en heure de Paris.
+Fermez puis rouvrez le terminal, et vérifiez la version :
 
-L’option `--network NOM` remplace le réseau par défaut pour une commande. Sans cette option, `velo refresh` actualise tous les réseaux configurés. Si une URL temporaire est fournie avec `--gbfs-url`, `refresh` vise un seul réseau. Pour retirer le réseau par défaut, choisissez d’abord un autre réseau. Le retrait conserve les fichiers locaux. Un identifiant dont le dossier contient des relevés ou des favoris reste réservé pour protéger ces données.
-
-### Graphiques et carte
-
-```powershell
-uv run velo query --metric avg_bikes empty_rate --by station --top 5 --plot
-uv run velo map --network vlille --metric docks --output stations.geojson
-uv run velo map --network vlille --metric empty_rate --output taux-de-vide.geojson
+```bash
+uv --version
 ```
 
-- `query --plot` trace des barres dans le terminal, avec une échelle par métrique. Si la requête renvoie moins de deux groupes, elle affiche un avertissement et conserve ses résultats sous forme de texte.
-- `velo map` produit du GeoJSON. `bikes` et `docks` utilisent les disponibilités en direct. `avg_bikes`, `avg_docks`, `empty_rate` et `full_rate` utilisent l’historique et les coordonnées du cache du réseau. La propriété `marker-color` représente la valeur, du rouge pour les valeurs basses au bleu pour les plus hautes. Le gris indique une valeur absente. Sans `--output`, le GeoJSON est envoyé à la sortie standard.
+Si uv était déjà installé dans une version plus ancienne, lancez `uv self update`.
 
-### Extensions restantes
+### 2. Récupérer le projet
 
-| Fonctionnalité | Difficulté | Comportement attendu |
+```bash
+git clone https://github.com/renard499/ProjetVeloISEN3.git
+cd ProjetVeloISEN3
+```
+
+### 3. Installer la commande `velo`
+
+```bash
+uv tool install .
+```
+
+La commande `velo` est ensuite utilisable depuis n’importe quel dossier :
+
+```bash
+velo --help
+```
+
+Si le terminal ne trouve pas `velo`, lancez `uv tool update-shell`, puis rouvrez-le.
+
+| Besoin | Commande |
+|---|---|
+| Mettre à jour, depuis le dossier du projet | `git pull`, puis `uv tool install --reinstall .` |
+| Désinstaller | `uv tool uninstall projet-velo-isen3` |
+| Essayer sans installer, depuis le dossier du projet | `uv run velo --help` |
+
+## Premier lancement
+
+```bash
+velo init
+velo status
+```
+
+`velo init` crée le fichier de configuration et le dossier de données, affiche leur emplacement, puis télécharge la liste des stations. Sans connexion, les fichiers locaux sont créés quand même et un avertissement invite à lancer `velo refresh` plus tard.
+
+`velo status` affiche ensuite l’état du réseau.
+
+### Essayer l’analyse sans attendre
+
+`history` et `query` ont besoin de relevés. Le dépôt contient un petit jeu de données de test pour les essayer tout de suite, depuis le dossier du projet et après `velo init` :
+
+```bash
+velo history --data-folder tests/data
+velo query --data-folder tests/data --metric avg_bikes empty_rate --by station
+```
+
+La première commande affiche :
+
+```text
+                                   Périodes de collecte
+╭──────────────┬──────────────────────────┬─────────────────────────┬─────────┬──────────╮
+│ Période      │ Début                    │ Fin                     │ Durée   │ Relevés  │
+├──────────────┼──────────────────────────┼─────────────────────────┼─────────┼──────────┤
+│ Période 1    │ 18/11/2026 08:14:00      │ 18/11/2026 08:16:00     │ 2m      │ 2        │
+│ Période 2    │ 19/11/2026 08:14:00      │ 19/11/2026 08:16:00     │ 2m      │ 2        │
+╰──────────────┴──────────────────────────┴─────────────────────────┴─────────┴──────────╯
+```
+
+## Commandes
+
+| Commande | Rôle |
+|---|---|
+| [`velo init`](#préparer-loutil) | Créer la configuration et le dossier de données |
+| [`velo refresh`](#préparer-loutil) | Mettre à jour la liste des stations |
+| [`velo status`](#consulter-le-réseau) | Résumer l’état du réseau |
+| [`velo station`](#consulter-le-réseau) | Lister, chercher ou consulter des stations |
+| [`velo favorites`](#suivre-ses-favoris) | Gérer ses stations favorites |
+| [`velo alerts`](#repérer-les-alertes) | Lister les stations vides, pleines ou hors service |
+| [`velo dashboard`](#tableau-de-bord) | Afficher un tableau de bord actualisé |
+| [`velo tui`](#interface-interactive) | Ouvrir l’interface interactive |
+| [`velo collect`](#enregistrer-des-relevés) | Enregistrer des relevés |
+| [`velo history`](#consulter-lhistorique) | Afficher les périodes de collecte |
+| [`velo query`](#analyser-les-relevés) | Calculer des statistiques sur les relevés |
+| [`velo map`](#exporter-une-carte) | Exporter les stations en GeoJSON |
+| [`velo network`](#utiliser-plusieurs-réseaux) | Gérer plusieurs réseaux GBFS |
+
+Ajoutez `--help` à une commande pour voir toutes ses options, par exemple `velo query --help`.
+
+Toutes les commandes, sauf `velo network`, acceptent ces options pour une seule exécution :
+
+| Option | Effet |
+|---|---|
+| `--network NOM` | Utiliser un autre réseau enregistré |
+| `--data-folder DOSSIER` | Utiliser un autre dossier de données |
+| `--gbfs-url URL` | Utiliser une autre adresse GBFS |
+| `--log-level NIVEAU` | Changer le niveau de journalisation, par exemple `DEBUG` |
+
+### Préparer l’outil
+
+```bash
+velo init            # crée la configuration, ou conserve celle qui existe
+velo init --force    # rétablit les réglages par défaut et garde les données
+velo refresh         # télécharge de nouveau les informations des stations
+```
+
+### Consulter le réseau
+
+```bash
+velo status
+velo station list
+velo station search gare
+velo station search "^gare.*flandres$"
+velo station show 42
+```
+
+- `status` affiche les stations en service, hors service, vides et pleines, le nombre de vélos et de places libres et le taux de remplissage. Il signale des informations de stations absentes ou trop anciennes (7 jours par défaut, modifiable avec `--max-age-days`).
+- `station search` cherche une partie du nom sans tenir compte des majuscules ni des accents. Il accepte aussi les expressions régulières.
+- `station show` attend l’identifiant affiché par `station list` ou `station search`. Le `42` ci-dessus est un exemple.
+
+### Suivre ses favoris
+
+```bash
+velo favorites add 42
+velo favorites
+velo favorites remove 42
+```
+
+La liste peut contenir jusqu’à 10 stations.
+
+### Repérer les alertes
+
+```bash
+velo alerts
+velo alerts --low-bikes 5 --low-docks 3
+```
+
+Par défaut, une station est signalée s’il reste 2 vélos ou moins, ou 2 places libres ou moins.
+
+### Tableau de bord
+
+```bash
+velo dashboard
+velo dashboard --refresh 120
+```
+
+Le tableau de bord réunit l’état du réseau, les favoris avec leurs variations depuis le relevé précédent, et les alertes. Il s’actualise toutes les 60 secondes, ce qui est aussi le minimum autorisé. En cas de panne réseau, les dernières données restent affichées. `Ctrl+C` le ferme.
+
+### Interface interactive
+
+```bash
+velo tui
+velo tui --here
+```
+
+L’interface comporte trois onglets : stations, alertes et historique. Elle s’utilise à la souris ou au clavier :
+
+| Touche | Action |
+|---|---|
+| `/` | Filtrer les stations |
+| `Échap` | Effacer le filtre |
+| `a` / `d` | Ajouter / retirer un favori |
+| `c` | Enregistrer un relevé |
+| `r` | Actualiser |
+| `q` | Quitter |
+
+Sous Windows, elle s’ouvre dans une nouvelle fenêtre. `--here` la garde dans le terminal courant. Sous Linux et macOS, c’est l’inverse : elle reste dans le terminal, sauf avec `--new-window`.
+
+### Enregistrer des relevés
+
+Un **relevé** est l’état de toutes les stations à un instant donné.
+
+```bash
+velo collect --once                        # un seul relevé
+velo collect                               # toutes les 2 minutes, jusqu’à Ctrl+C
+velo collect --duration 30m                # pendant 30 minutes (unités : s, m, h)
+velo collect --until "2026-12-18 18:00"    # jusqu’à cette heure, à Paris
+velo collect --interval 60 --duration 2h   # toutes les 60 secondes (le minimum)
+```
+
+Un relevé déjà enregistré est ignoré. En cas de panne réseau, la collecte reprend au prochain intervalle. Un bilan s’affiche à l’arrêt.
+
+### Consulter l’historique
+
+Une **période** regroupe des relevés consécutifs sans interruption.
+
+```bash
+velo history
+velo history --from 2026-11-18 --to 2026-11-19
+```
+
+Le numéro de chaque période peut être réutilisé avec `velo query --period`.
+
+### Analyser les relevés
+
+```bash
+# Moyennes sur la première période
+velo query --metric avg_bikes avg_docks --period 1
+
+# Les 3 stations le plus souvent vides en semaine, entre 7 h et 9 h
+velo query --metric empty_rate avg_docks --days weekdays --hours 7-9 --by station --top 3
+
+# Évolution heure par heure sur une journée
+velo query --metric avg_bikes --date 2026-11-18 --by hour
+
+# Une station entre deux instants
+velo query --metric avg_bikes --station 42 --from "2026-11-18 08:00" --to "2026-11-19 12:00"
+
+# Le même type de résultat sous forme de graphique
+velo query --metric avg_bikes empty_rate --by station --top 5 --plot
+```
+
+`--metric` est obligatoire et accepte une ou plusieurs métriques :
+
+| Métrique | Signification |
+|---|---|
+| `avg_bikes` | Nombre moyen de vélos disponibles par station |
+| `avg_docks` | Nombre moyen de places libres par station |
+| `empty_rate` | Part des observations où la station est vide |
+| `full_rate` | Part des observations où la station est pleine |
+
+Les autres options se combinent :
+
+| Option | Effet |
+|---|---|
+| `--date` | Une journée |
+| `--from`, `--to` | Un intervalle, bornes incluses, avec ou sans heure |
+| `--period` | Un ou plusieurs numéros de période |
+| `--days` | `weekdays`, `weekend` ou des jours, par exemple `lundi mardi` |
+| `--hours` | Une plage horaire. `7-9` inclut 7 h et exclut 9 h |
+| `--station` | Une seule station |
+| `--by` | Regrouper par `station`, `hour`, `weekday` ou `day` |
+| `--top` | Garder les N premiers résultats |
+| `--plot` | Tracer des barres dans le terminal, à partir de deux groupes |
+
+La commande avertit si la sélection contient des interruptions de collecte. Si aucun relevé ne correspond, elle affiche les périodes disponibles.
+
+### Exporter une carte
+
+```bash
+velo map --metric docks --output stations.geojson
+velo map --metric empty_rate --output taux-de-vide.geojson
+```
+
+Le fichier GeoJSON produit s’ouvre dans un outil de cartographie comme [geojson.io](https://geojson.io). Les couleurs vont du rouge (valeurs basses) au bleu (valeurs hautes), et le gris indique une valeur absente.
+
+`bikes` (par défaut) et `docks` utilisent les données en direct. Les quatre métriques de `query` utilisent l’historique. Un fichier existant n’est jamais remplacé.
+
+### Utiliser plusieurs réseaux
+
+```bash
+velo network list
+velo network add campus "URL_GBFS_DU_RESEAU"
+velo status --network campus
+velo network default campus
+velo network default vlille
+velo network remove campus
+```
+
+Remplacez `URL_GBFS_DU_RESEAU` par l’adresse du fichier `gbfs.json` d’un réseau en GBFS 2.x. Chaque réseau a ses propres stations, favoris et relevés. Le réseau par défaut ne peut pas être retiré : il faut d’abord en choisir un autre. Le retrait conserve les fichiers locaux.
+
+## Configuration
+
+`velo init` affiche l’emplacement de `config.yaml`. Par défaut :
+
+| Système | Configuration | Données |
 |---|---|---|
-| Station la plus proche | Intermédiaire | Géocoder une adresse avec une API et indiquer les stations les plus proches. |
-| Requêtes multi-réseaux | Avancé | Appliquer une même requête à plusieurs réseaux et comparer les résultats. |
-| Tableau de bord multi-réseaux | Avancé | Afficher plusieurs réseaux en parallèle. |
-| Tableau de bord interactif | Avancé | Chercher et sélectionner une station dans le tableau de bord, puis ouvrir sa fiche. |
-| Base de données | Avancé | Stocker les relevés et exécuter les requêtes dans une base SQL, par exemple SQLite. |
-| Plusieurs versions de GBFS | Avancé | Prendre en charge des réseaux qui publient aussi leurs flux en GBFS 1.x ou 3.0. |
-| Service web | Avancé | Rendre les requêtes accessibles par une API web, par exemple avec FastAPI. |
-| Interface graphique | Avancé | Proposer une interface graphique pour utiliser l’outil. |
+| Windows | `%APPDATA%\velo\config.yaml` | `%LOCALAPPDATA%\velo` |
+| Linux | `~/.config/velo/config.yaml` | `~/.local/share/velo` |
+| macOS | `~/Library/Application Support/velo/config.yaml` | `~/Library/Application Support/velo` |
 
-## Convention des messages de commit
+Le fichier se modifie avec un éditeur de texte :
 
-Les messages de commit doivent suivre le format suivant :
+| Réglage | Valeur par défaut | Rôle |
+|---|---|---|
+| `network.name` | `V’Lille` | Nom affiché |
+| `network.gbfs_url` | `https://media.ilevia.fr/opendata/gbfs.json` | Adresse du réseau |
+| `data.folder` | Voir ci-dessus | Dossier de données |
+| `refresh.max_age_days` | `7` | Âge maximal des informations de stations, en jours |
+| `collect.interval_seconds` | `120` | Intervalle entre deux relevés (60 minimum) |
+| `alerts.low_bikes` | `2` | Seuil d’alerte pour les vélos |
+| `alerts.low_docks` | `2` | Seuil d’alerte pour les places libres |
+| `dashboard.refresh_seconds` | `60` | Actualisation du tableau de bord et de l’interface (60 minimum) |
+| `logging.level` | `INFO` | Niveau de journalisation |
 
-```text
-<type>(<portée>): <description en français>
-```
+Une option passée à la commande est prioritaire sur `config.yaml`, qui est lui-même prioritaire sur les valeurs par défaut. Après un `velo network add`, `default` ou `remove`, les sections `networks` et `default_network` remplacent `network`.
 
-- `feat` : ajouter une fonctionnalité
-- `fix` : corriger un problème
-- `docs` : modifier la documentation
-- `chore` : effectuer une maintenance technique
-- `refactor` : restructurer du code sans changer son comportement
-- `test` : ajouter ou modifier des tests
-- `build` : modifier le système de build ou les dépendances
-- `ci` : modifier l’intégration continue
-
-La description commence par un verbe à l’infinitif, reste concise et ne dépasse pas idéalement 72 caractères.
-La portée est facultative. Exemples :
+## Données enregistrées
 
 ```text
-feat(velo): ajouter la réservation d’un vélo
-docs: documenter les conventions de commit
-chore(uv): configurer le projet avec UV
+velo/
+├── velo.log                     journal
+└── vlille/                      un dossier par réseau
+    ├── system_information.json
+    ├── station_information.json
+    ├── vehicle_types.json
+    ├── favorites.json
+    └── history/
+        └── 2026-11-18.csv       un fichier par jour
 ```
 
-## Contributions assistées par IA
+Les CSV contiennent une ligne par station et par relevé, avec des dates en heure de Paris :
 
-Les outils d’IA ne doivent jamais s’ajouter comme co-auteurs dans les messages de commit.
-Les commits doivent refléter uniquement l’identité de la personne qui les réalise.
+```csv
+timestamp,station_id,bikes,docks,is_installed,is_renting,is_returning,last_reported
+2026-11-18T08:14:00+01:00,42,3,17,true,true,true,2026-11-18T08:13:41+01:00
+```
 
-## Contribution au projet
+## Choix de conception
 
-Les collaborateurs comme les outils d’IA doivent proposer leurs changements par pull request.
-Ne poussez jamais directement sur `main` ni sur une autre branche partagée : créez une branche dédiée,
-poussez cette branche, puis ouvrez une pull request vers `main`.
-Attendez la revue et la validation de la pull request avant l’intégration des changements.
+### État des stations
+
+Une station est **hors service** si elle n’est pas installée, ou si elle refuse la location ou le retour. Seules les stations en service sont ensuite classées **vides** (aucun vélo), **pleines** (aucune place libre) ou **disponibles**. Une station fermée peut afficher zéro vélo : la compter comme vide fausserait les alertes et les statistiques. Les mêmes règles servent au temps réel et à l’historique.
+
+### Recherche de stations
+
+La recherche est partielle et ignore les majuscules et les accents, pour retrouver une station sans connaître son nom exact : `republique` trouve « République ». Les expressions régulières permettent une recherche plus précise avec la même commande.
+
+### Détection des périodes
+
+Deux relevés appartiennent à la même période si leur écart ne dépasse pas 10 minutes, même de part et d’autre de minuit. Avec un relevé toutes les 2 minutes, ce seuil tolère jusqu’à quatre relevés manqués : une courte panne ne coupe pas la période, mais un vrai arrêt de la collecte reste visible. En contrepartie, un intervalle de collecte supérieur à 10 minutes crée une période par relevé.
+
+### Classement des résultats
+
+Avec `--by station` ou `--top`, les résultats sont triés par valeurs décroissantes, dans l’ordre des métriques demandées. La deuxième métrique départage donc les égalités de la première. Les autres regroupements suivent l’ordre chronologique.
+
+### Gestion des erreurs
+
+Une erreur affiche un message clair et renvoie un code de sortie non nul. Un avertissement laisse la commande se terminer. Les avertissements et les erreurs réseau sont aussi écrits dans `velo.log`.
+
+## Développement et tests
+
+Depuis le dossier du projet :
+
+```bash
+uv run pytest
+uv run ruff check
+```
+
+Les tests simulent les appels au réseau et fonctionnent donc sans connexion une fois les dépendances installées. GitHub Actions les lance sous Linux à chaque pull request, avec une installation complète de la commande `velo`.
+
+| Fichier dans `src/velo/` | Rôle |
+|---|---|
+| `cli.py` | Commandes et options |
+| `config.py`, `initialize.py`, `networks.py` | Configuration, initialisation et réseaux |
+| `gbfs.py`, `station_status.py` | Téléchargement et validation des données GBFS |
+| `realtime.py`, `favorites_store.py` | Alertes, tableau de bord et favoris |
+| `collect.py`, `history.py`, `query.py` | Collecte, historique et analyse |
+| `display.py`, `visualizations.py`, `tui.py` | Tableaux, graphiques, carte et interface interactive |
+| `journal.py` | Journalisation |
+
+Les règles de contribution sont dans [CONTRIBUTING.md](CONTRIBUTING.md).
