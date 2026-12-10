@@ -102,9 +102,49 @@ uv run velo query --days weekdays --hours 7-9 --metric empty_rate avg_docks --by
 4. **Dépôt GitHub.** Fournir le code, les tests, `pyproject.toml`, `uv.lock` et le README. Laisser `.venv` et les collectes volumineuses hors du dépôt. Compléter le README avec l’installation de uv jusqu’au premier lancement, des exemples pour chaque commande et la justification des choix de classification, de recherche et de détection des périodes. Envoyer le lien du dépôt à l’enseignant et lui donner accès s’il est privé.
 5. **Vidéo de 8 à 10 minutes.** La personne 1 présente l’installation depuis le dépôt et la collecte. La personne 2 montre les commandes sur les données en direct, dont le tableau de bord. La personne 3 démontre l’historique et une requête sur des relevés préparés. Présenter aussi les éventuels bonus réalisés.
 
-### Bonus facultatifs
+## Fonctionnalités avancées proposées
 
-Les bonus comptent une fois le socle terminé, à condition d’être testés et documentés dans le README. Le sujet propose la gestion de plusieurs réseaux, les graphiques (`query --plot`), l’export GeoJSON ou la carte HTML, la recherche des stations les plus proches d’une adresse, les requêtes et tableaux de bord multi-réseaux, un tableau de bord interactif, un stockage SQL, la prise en charge d’autres versions de GBFS, un service web et une interface graphique.
+L’énoncé accorde un bonus lorsque le socle obligatoire est complet et que les extensions réalisées sont testées et documentées. Trois extensions sont disponibles, puis le tableau liste les autres propositions.
+
+### Plusieurs réseaux GBFS
+
+```powershell
+uv run velo network list
+uv run velo network add campus "URL_GBFS_DU_RESEAU"
+uv run velo network default campus
+uv run velo status --network vlille
+uv run velo refresh --network vlille campus
+uv run velo network default vlille
+uv run velo network remove campus
+```
+
+Remplacez `URL_GBFS_DU_RESEAU` par l’adresse du flux de découverte GBFS 2.x. L’ajout télécharge les métadonnées du réseau. Chaque réseau a son propre dossier pour le cache, les favoris et les relevés. V’Lille conserve son dossier `vlille`. Les horaires des commandes restent exprimés en heure de Paris.
+
+L’option `--network NOM` remplace le réseau par défaut pour une commande. Sans cette option, `velo refresh` actualise tous les réseaux configurés. Si une URL temporaire est fournie avec `--gbfs-url`, `refresh` vise un seul réseau. Pour retirer le réseau par défaut, choisissez d’abord un autre réseau. Le retrait conserve les fichiers locaux. Un identifiant dont le dossier contient des relevés ou des favoris reste réservé pour protéger ces données.
+
+### Graphiques et carte
+
+```powershell
+uv run velo query --metric avg_bikes empty_rate --by station --top 5 --plot
+uv run velo map --network vlille --metric docks --output stations.geojson
+uv run velo map --network vlille --metric empty_rate --output taux-de-vide.geojson
+```
+
+- `query --plot` trace des barres dans le terminal, avec une échelle par métrique. Si la requête renvoie moins de deux groupes, elle affiche un avertissement et conserve ses résultats sous forme de texte.
+- `velo map` produit du GeoJSON. `bikes` et `docks` utilisent les disponibilités en direct. `avg_bikes`, `avg_docks`, `empty_rate` et `full_rate` utilisent l’historique et les coordonnées du cache du réseau. La propriété `marker-color` représente la valeur, du rouge pour les valeurs basses au bleu pour les plus hautes. Le gris indique une valeur absente. Sans `--output`, le GeoJSON est envoyé à la sortie standard.
+
+### Extensions restantes
+
+| Fonctionnalité | Difficulté | Comportement attendu |
+|---|---|---|
+| Station la plus proche | Intermédiaire | Géocoder une adresse avec une API et indiquer les stations les plus proches. |
+| Requêtes multi-réseaux | Avancé | Appliquer une même requête à plusieurs réseaux et comparer les résultats. |
+| Tableau de bord multi-réseaux | Avancé | Afficher plusieurs réseaux en parallèle. |
+| Tableau de bord interactif | Avancé | Chercher et sélectionner une station dans le tableau de bord, puis ouvrir sa fiche. |
+| Base de données | Avancé | Stocker les relevés et exécuter les requêtes dans une base SQL, par exemple SQLite. |
+| Plusieurs versions de GBFS | Avancé | Prendre en charge des réseaux qui publient aussi leurs flux en GBFS 1.x ou 3.0. |
+| Service web | Avancé | Rendre les requêtes accessibles par une API web, par exemple avec FastAPI. |
+| Interface graphique | Avancé | Proposer une interface graphique pour utiliser l’outil. |
 
 ## Convention des messages de commit
 
