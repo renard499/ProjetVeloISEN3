@@ -373,8 +373,8 @@ class IlleviaApp(App[int]):
 
     def _apply_live_error(self, message: str) -> None:
         self._status_override = f"Erreur réseau : {message}"
-        self._render_all_live_views()
         self._update_status_bar()
+        self._render_all_live_views()
 
     def _apply_live_data(
         self, stations: tuple[Station, ...], feed: StationStatusFeed
